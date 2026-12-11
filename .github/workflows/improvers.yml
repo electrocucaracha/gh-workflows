@@ -234,10 +234,10 @@ jobs:
           fi
       - name: Install RTK token saver
         if: steps.evidence.outputs.run == 'true'
-        uses: electrocucaracha/gh-workflows/.github/actions/setup-rtk@71e4e96b50b203c2b8e7d680859c5c3136d8acc3 # v14.1.1
+        uses: electrocucaracha/gh-workflows/.github/actions/setup-rtk@0d2d32092365e7aeb82c1bce84ce9dfeb7752a68 # v14.1.6
       - name: Generate repository map with Graphify
         if: steps.evidence.outputs.run == 'true'
-        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@71e4e96b50b203c2b8e7d680859c5c3136d8acc3 # v14.1.1
+        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@0d2d32092365e7aeb82c1bce84ce9dfeb7752a68 # v14.1.6
       - name: Check agent Graphify access
         if: steps.evidence.outputs.run == 'true'
         env:
@@ -395,7 +395,7 @@ jobs:
             exit 1
           fi
       - name: Generate repository map with Graphify
-        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@71e4e96b50b203c2b8e7d680859c5c3136d8acc3 # v14.1.1
+        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@0d2d32092365e7aeb82c1bce84ce9dfeb7752a68 # v14.1.6
       - name: Select a random reviewer persona
         id: persona
         run: |
