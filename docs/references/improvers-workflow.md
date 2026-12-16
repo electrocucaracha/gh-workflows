@@ -80,24 +80,31 @@ Eligible coding jobs:
 
 1. Checks out the consuming repository with full history and without persisted credentials.
 1. Generates bounded task evidence and skips unnecessary agent work.
-1. Installs RTK for compressed command output when an agent is needed.
 1. Installs Graphify and generates a code-only graph for eligible tasks.
-1. Checks that the selected caller agent explicitly allows `"graphify/*"`.
+1. Checks that the selected caller agent explicitly allows `"read"` and `"graphify/*"`.
+1. Approves workspace file access and the four read-only Graphify navigation tools separately from tool visibility.
+1. Configures the bot commit identity and GitHub CLI credential helper for pushes using the job token.
 1. Runs Copilot CLI 1.0.114 with the low-cost `mai-code-2-flash` model and bounded task prompt.
-1. Records the model and runtime controls alongside RTK metrics.
-1. Uploads the metrics and available Copilot session logs with distinct names per matrix entry.
+1. Verifies successful agent tool execution and a final report before accepting the result.
+1. Records the model and runtime controls.
+1. Uploads metrics,
+   process logs,
+   and the session's `events.jsonl` tool-call trace with distinct names per matrix entry.
 
 The summary job merges available metrics into the GitHub Actions job summary even when a coding or review job fails.
 Native Copilot usage statistics remain visible in the agent step's log;
 session log artifacts are retained for seven days.
-Neither RTK savings nor task duration represents the Copilot bill.
+Task duration does not represent the Copilot bill.
 The workflow no longer runs plain `ccusage`,
 which does not measure these Copilot sessions.
 MAI Code 2 Flash is currently available at promotional pricing through May 17, 2027;
 see [GitHub's model pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing#pricing-tables).
 Model access depends on the token owner's plan and organization policy.
 Coding jobs use bounded shell and GitHub command-line tools,
-and the review job uses only read/search, GitHub issue, and Graphify tools.
+and the review agent uses only local read/search and Graphify tools.
+CI publishes the validated final review through GitHub CLI using the job token,
+updating the existing open "Perspective review" issue rather than creating a duplicate.
+The built-in GitHub MCP is disabled to avoid its remote transport header mismatch.
 All jobs restrict paths to the workspace and allow network access only to GitHub domains.
 The explicitly configured local Graphify server remains enabled,
 with `tools: ["*"]` at the server layer and `graphify/*` in agent allowlists.
@@ -108,26 +115,47 @@ and identify actual Graphify calls in its final response.
 The shared Graphify setup action checks initialization,
 discovers all four navigation tools,
 and executes a bounded read-only `query_graph` call.
-This validates the server but does not prove Copilot used it;
-inspect the Copilot tool-call trace in its session logs for that evidence.
-When releasing these changes,
-update the pinned `setup-graphify` references in both workflows and the `run-copilot-agent` reference in the linter workflow to a published commit containing the shared-action fixes.
-Older pins still execute the earlier shared actions.
+This validates the server but does not prove Copilot used it.
+The workflow separately checks the agent's own session events for a completed Graphify query,
+a repository read,
+and a nonempty final report.
+Missing traces,
+failed or unfinished tool calls,
+and aborted sessions fail the job even when Copilot exits zero.
+An evidence-backed no-improvement result remains successful;
+a pull request is not required in that case.
 
 Validate workflow cost-control branches locally without calling Copilot:
 
 ```bash
-ruby ci/test_improvers.rb
+ruby -EUTF-8 ci/test_improvers.rb
 node --test ci/test_graphify.mjs
 actionlint .github/workflows/improvers.yml
 ```
 
 ## Copilot CLI policy
 
-Coding jobs use an explicit allowlist for RTK-mediated GitHub, Git, and Make commands.
+Coding jobs use an explicit allowlist for native Git and GitHub CLI subcommands and the Make executable.
+This includes staging and committing validated changes before pushing.
+Make targets are constrained by the task prompt,
+not by CLI command approvals,
+which recognize `make` but not individual targets.
+RTK installation and automatic command rewriting are disabled:
+the CLI treats wrapped commands as `rtk`,
+so approving individual RTK subcommands does not work.
+Approving the entire RTK executable would also permit its arbitrary-command proxy.
 The review job has no shell execution or web-fetch capability;
-GitHub issue operations are provided through the built-in GitHub MCP.
+only its deterministic publication step can write a GitHub issue.
 All jobs restrict paths to the checked-out workspace and URLs to GitHub.
+CLI `available-tools` uses concrete names such as `view`,
+`rg`,
+`glob`,
+and `bash`,
+not the `read`/`search`/`execute` aliases supported in agent frontmatter.
+Visibility alone does not grant execution permission;
+workspace-scoped `permissions-config.json` entries approve reads,
+coding writes and approved commands,
+and the four Graphify navigation tools.
 
 Run this workflow only against repositories where generated changes receive human review.
 
@@ -144,9 +172,13 @@ Custom agents are repository-scoped configuration.
 They are not loaded from the repository that hosts the reusable workflow because the checkout step operates on the caller's repository.
 The randomly selected reviewer persona must also exist in the caller's `.github/agents/` directory.
 Refresh the caller copies when upgrading.
-Every selected profile needs `"graphify/*"` and `"github/*"` in its tool allowlist,
+Every selected profile needs `"read"` and `"graphify/*"` in its tool allowlist,
 and review personas must not allow `"execute"` or `"web/fetch"`.
 The workflow rejects a selected profile that grants either capability.
+Refresh the janitor profile in particular:
+its older VS Code-only read/edit/execute entries are not sufficient for CLI execution.
+The review prompt overrides older persona instructions to publish via `gh`;
+the agent returns the report and CI handles publication.
 
 ## Token behavior
 

@@ -34,22 +34,33 @@ runs:
         AGENT: ${{ inputs.agent }}
       run: |
         set -euo pipefail
-        if ! awk '/^---$/ { section++; next } section == 1 { print }' ".github/agents/${AGENT}.agent.md" |
-          grep -F '"graphify/*"' >/dev/null; then
-          echo "::error::Refresh .github/agents/${AGENT}.agent.md: its tools allowlist must include \"graphify/*\"."
-          exit 1
-        fi
+        metadata="$(awk '/^---$/ { section++; next } section == 1 { print }' ".github/agents/${AGENT}.agent.md")"
+        for tool in read 'graphify/*'; do
+          if ! grep -F "\"$tool\"" <<< "$metadata" >/dev/null; then
+            echo "::error::Refresh .github/agents/${AGENT}.agent.md: its tools allowlist must include \"$tool\"."
+            exit 1
+          fi
+        done
     - name: Configure Copilot command approvals
       shell: bash
       env:
-        ALLOWED_COMMANDS: '["rtk git diff", "rtk gh issue list", "rtk gh issue create", "rtk gh issue edit", "rtk gh issue comment", "rtk gh label create", "rtk jq", "rtk find", "rtk grep", "rtk cat", "rtk awk", "rtk sed", "rtk head", "rtk tail"]'
+        ALLOWED_COMMANDS: '["git diff", "gh issue list", "gh issue create", "gh issue edit", "gh issue comment", "gh label create", "jq", "find", "grep", "cat", "awk", "sed", "head", "tail"]'
       run: |
         set -euo pipefail
         mkdir -p "$HOME/.copilot"
-        jq -n --arg workspace "$GITHUB_WORKSPACE" --argjson commands "$ALLOWED_COMMANDS" \
-          '{locations: {($workspace): {tool_approvals: [{kind: "commands", commandIdentifiers: $commands}]}}}' \
+        workspace="$(git rev-parse --show-toplevel)"
+        jq -n --arg workspace "$workspace" --argjson commands "$ALLOWED_COMMANDS" \
+          '{locations: {($workspace): {tool_approvals: [
+            {kind: "commands", commandIdentifiers: $commands},
+            {kind: "read"}, {kind: "write"},
+            (["query_graph", "get_node", "get_neighbors", "shortest_path"][] |
+              {kind: "mcp", serverName: "graphify", toolName: .})
+          ]}}}' \
           > "$HOME/.copilot/permissions-config.json"
+        session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+        echo "COPILOT_SESSION_ID=$session_id" >> "$GITHUB_ENV"
     - name: Run Copilot CLI agent
+      id: copilot
       uses: austenstone/copilot-cli@5a9fbe56fd6cdb5e50d329fd87c751748cf5182f # v4.0
       env:
         COPILOT_TOKEN: ${{ inputs.copilot-token }}
@@ -58,8 +69,13 @@ runs:
       with:
         copilot-token: ${{ inputs.copilot-token }}
         repo-token: ${{ inputs.github-token }}
+        copilot-version: "1.0.114"
+        model: mai-code-2-flash
+        session-id: ${{ env.COPILOT_SESSION_ID }}
+        autopilot: false
+        disable-builtin-mcps: true
         allow-all-tools: false
-        available-tools: "read,search,edit,execute,github/*,graphify/*,todo"
+        available-tools: "view,rg,glob,edit,apply_patch,create,bash,read_bash,list_bash,stop_bash,graphify/*"
         allow-all-paths: false
         allow-all-urls: false
         allowed-urls: "api.github.com,github.com"
@@ -81,4 +97,26 @@ runs:
           Before inspecting implementation files, call graphify/query_graph with a task-specific question, depth 1, and token_budget 500.
           If the tool is unavailable or fails, stop and report the failure rather than silently scanning the repository.
           In your final response, name the Graphify tools actually invoked and how their results informed the work.
+          Use native commands, not RTK wrappers: CLI approvals cannot distinguish RTK subcommands.
         fail-on-error: true
+    - name: Verify Copilot tool execution
+      shell: bash
+      run: |
+        set -euo pipefail
+        jq -ers '
+          . as $events |
+          [.[] | select(.type == "tool.execution_start") | .data] as $calls |
+          [.[] | select(.type == "tool.execution_complete") | .data] as $results |
+          if any(.[]; .type == "session.error" or .type == "abort") or
+            any($results[]; .success != true or (.shellExecution.exitCode // 0) != 0) or
+            any($calls[]; .toolCallId as $id |
+              all($results[]; .toolCallId != $id))
+          then error("Copilot session aborted or a tool failed or did not complete") else . end |
+          if any($calls[]; .mcpServerName == "graphify" and .mcpToolName == "query_graph")
+            and any($calls[]; .toolName == "view")
+          then . else error("Copilot must query Graphify and read repository evidence") end |
+          [$events[] | select(.type == "assistant.message" or .type == "tool.execution_complete")] | .[-1] |
+          if .type == "assistant.message" and ((.data.toolRequests // []) | length == 0)
+            and (.data.content | type == "string" and length > 0)
+          then .data.content else error("Copilot did not produce a final report") end
+        ' "$HOME/.copilot/session-state/$COPILOT_SESSION_ID/events.jsonl" > "$RUNNER_TEMP/copilot-result.md"

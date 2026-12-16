@@ -64,7 +64,8 @@ Dir.mktmpdir("graphify-allowlist-test") do |dir|
   raise "Stale caller allowlist must fail explicitly" if status.success? || !output.include?("::error::Refresh")
 end
 wrapper = YAML.load_file(File.expand_path("../.github/actions/run-copilot-agent/action.yml", __dir__))
-wrapper_config = wrapper.fetch("runs").fetch("steps").last.fetch("with")
+wrapper_cli = wrapper.fetch("runs").fetch("steps").find { |step| step["id"] == "copilot" }
+wrapper_config = wrapper_cli.fetch("with")
 raise "Shared wrapper MCP configuration differs" unless JSON.parse(wrapper_config.fetch("mcp-config")).fetch("mcpServers").fetch("graphify") == graphify
 raise "Shared wrapper must reject stale agents" unless wrapper.fetch("runs").fetch("steps").first.fetch("run") == guard
 raise "Graphify must precede Copilot" unless steps.index(setup) < steps.index(agent)
@@ -88,10 +89,11 @@ raise "Review job must use the low-cost model by default" unless review_agent.fe
 raise "Review job must use a CLI version that supports MAI Code 2 Flash" unless review_agent.fetch(
   "copilot-version"
 ) == "1.0.114"
-raise "Review tools must be allowlisted" unless review_agent.fetch("allow-all-tools") == false && review_agent.fetch("available-tools").include?("github/*")
-raise "Review job must not expose shell execution" if review_agent.fetch("available-tools").include?("execute")
+raise "Review tools must be read-only" unless review_agent.fetch("allow-all-tools") == false && review_agent.fetch("available-tools") == "view,rg,glob,graphify/*"
 raise "Review job must not allow arbitrary URLs" unless review_agent.fetch("allow-all-urls") == false && review_agent.fetch("allowed-urls") == "api.github.com,github.com"
-raise "Review must use GitHub MCP issues" unless review_agent.fetch("add-github-mcp-toolsets") == "issues"
+raise "Review must bypass the failing built-in GitHub MCP" unless review_agent.fetch("disable-builtin-mcps") == true && !review_agent.key?("add-github-mcp-toolsets")
+raise "Coding tools must use CLI names, not profile aliases" unless agent.fetch("with").fetch("available-tools") == "view,rg,glob,edit,apply_patch,create,bash,read_bash,list_bash,stop_bash,graphify/*"
+raise "Shared wrapper must use the same CLI tool names" unless wrapper_config.fetch("available-tools") == agent.fetch("with").fetch("available-tools")
 
 review_personas = %w[
   accessibility-specialist security-auditor performance-engineer
@@ -105,15 +107,32 @@ review_personas.each do |name|
   raise "#{name}: review persona has web access" if profile.fetch("tools").include?("web/fetch")
 end
 raise "Shared wrapper must disable unrestricted tools" unless wrapper_config.fetch("allow-all-tools") == false
+raise "RTK auto-rewriting would invalidate native command approvals" if steps.any? { |step|
+  step.fetch("uses", "").include?("/setup-rtk@")
+}
+git_setup = steps.find { |step| step["name"] == "Configure Git identity and authentication" }
+raise "Git authentication must use the repository token" unless git_setup.dig("env", "GH_TOKEN") == "${{ github.token }}"
+raise "Git setup must run only for eligible tasks" unless git_setup.fetch("if") == "steps.evidence.outputs.run == 'true'"
+Dir.mktmpdir("improvers-git-test") do |dir|
+  system("git", "init", "-q", dir, exception: true)
+  File.write("#{dir}/gh", "#!/bin/bash\nset -eu\n[ \"$*\" = 'auth setup-git --hostname github.com' ]\n[ \"$GH_TOKEN\" = test-token ]\n")
+  FileUtils.chmod(0755, "#{dir}/gh")
+  output, status = Open3.capture2e({
+    "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "GH_TOKEN" => "test-token"
+  }, "bash", "-c", git_setup.fetch("run"), chdir: dir)
+  raise "Bot identity/authentication setup failed\n#{output}" unless status.success?
+  email, status = Open3.capture2e("git", "config", "user.email", chdir: dir)
+  raise "Bot commit identity missing" unless status.success? && email.strip == "41898282+github-actions[bot]@users.noreply.github.com"
+end
 [
   ["Coding workflow", steps, agent, [
-    "rtk git grep", "rtk git status", "rtk git diff", "rtk git checkout", "rtk git push",
-    "rtk gh pr create", "rtk make test", "rtk make lint"
+    "git grep", "git status", "git diff", "git checkout", "git add", "git commit", "git push",
+    "gh pr create", "make"
   ]],
-  ["Shared wrapper", wrapper.fetch("runs").fetch("steps"), wrapper.fetch("runs").fetch("steps").last, [
-    "rtk git diff", "rtk gh issue list", "rtk gh issue create", "rtk gh issue edit",
-    "rtk gh issue comment", "rtk gh label create", "rtk jq", "rtk find", "rtk grep",
-    "rtk cat", "rtk awk", "rtk sed", "rtk head", "rtk tail"
+  ["Shared wrapper", wrapper.fetch("runs").fetch("steps"), wrapper_cli, [
+    "git diff", "gh issue list", "gh issue create", "gh issue edit",
+    "gh issue comment", "gh label create", "jq", "find", "grep",
+    "cat", "awk", "sed", "head", "tail"
   ]]
 ].each do |name, command_steps, cli, commands|
   approvals = command_steps.find { |step| step["name"] == "Configure Copilot command approvals" }
@@ -129,18 +148,112 @@ raise "Shared wrapper must disable unrestricted tools" unless wrapper_config.fet
     home = "#{dir}/home with spaces"
     workspace = "#{dir}/workspace with spaces"
     FileUtils.mkdir_p(workspace)
-    env = approvals.fetch("env").merge("HOME" => home, "GITHUB_WORKSPACE" => workspace)
+    system("git", "init", "-q", workspace, exception: true)
+    root = File.realpath(workspace)
+    env = approvals.fetch("env").merge("HOME" => home, "GITHUB_WORKSPACE" => workspace,
+                                      "GITHUB_ENV" => "#{dir}/env")
     output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", approvals.fetch("run"),
                                     chdir: workspace)
     raise "#{name}: command approval setup failed\n#{output}" unless status.success?
 
     permissions = JSON.parse(File.read("#{home}/.copilot/permissions-config.json"))
-    expected = { "locations" => { workspace => {
-      "tool_approvals" => [{ "kind" => "commands", "commandIdentifiers" => commands }]
+    expected = { "locations" => { root => {
+      "tool_approvals" => [
+        { "kind" => "commands", "commandIdentifiers" => commands }, { "kind" => "read" }, { "kind" => "write" }
+      ] + %w[query_graph get_node get_neighbors shortest_path].map { |tool|
+        { "kind" => "mcp", "serverName" => "graphify", "toolName" => tool }
+      }
     } } }
     raise "#{name}: command approvals changed or escaped workspace scope" unless permissions == expected
   end
   puts "PASS #{name} workspace-scoped command approvals"
+end
+review_approvals = review_steps.find { |step| step["name"] == "Configure Copilot read-only approvals" }
+Dir.mktmpdir("review-approvals-test") do |dir|
+  system("git", "init", "-q", dir, exception: true)
+  env = { "HOME" => "#{dir}/home with spaces", "GITHUB_WORKSPACE" => dir, "GITHUB_ENV" => "#{dir}/env" }
+  output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", review_approvals.fetch("run"), chdir: dir)
+  raise "Read-only approvals failed\n#{output}" unless status.success?
+
+  approvals = JSON.parse(File.read("#{env.fetch('HOME')}/.copilot/permissions-config.json")).dig("locations", File.realpath(dir), "tool_approvals")
+  expected = [{ "kind" => "read" }] + %w[query_graph get_node get_neighbors shortest_path].map { |tool|
+    { "kind" => "mcp", "serverName" => "graphify", "toolName" => tool }
+  }
+  raise "Reviewer permissions must approve reads and navigation only" unless approvals == expected
+end
+
+verification = steps.find { |step| step["name"] == "Verify Copilot tool execution" }.fetch("run")
+[review_steps, wrapper.fetch("runs").fetch("steps")].each do |session_steps|
+  raise "Session verification must stay consistent" unless session_steps.find { |step|
+    step["name"] == "Verify Copilot tool execution"
+  }.fetch("run") == verification
+end
+report = "## Persona\nJunior Developer\n## Findings\nNo safe improvement found.\n## Recommendations\nNone.\n## Out of Scope\nOther areas.\n"
+calls = [
+  { type: "tool.execution_start", data: { toolCallId: "read", toolName: "view" } },
+  { type: "tool.execution_complete", data: { toolCallId: "read", success: true } },
+  { type: "tool.execution_start", data: {
+    toolCallId: "graph", toolName: "graphify-query_graph",
+    mcpServerName: "graphify", mcpToolName: "query_graph"
+  } },
+  { type: "tool.execution_complete", data: { toolCallId: "graph", success: true } }
+]
+final = { type: "assistant.message", data: { content: report } }
+{
+  "verified no-change" => [calls + [final], true],
+  "claimed Graphify use without execution" => [[final], false],
+  "failed Graphify" => [calls[0...-1] + [
+    { type: "tool.execution_complete", data: { toolCallId: "graph", success: false } }, final
+  ], false],
+  "unfinished Graphify" => [calls[0...-1] + [final], false],
+  "no repository reads" => [calls[2..-1] + [final], false],
+  "session failure" => [calls + [{ type: "session.error", data: { message: "permission denied" } }, final], false],
+  "failed shell command" => [calls + [
+    { type: "tool.execution_start", data: { toolCallId: "shell", toolName: "bash" } },
+    { type: "tool.execution_complete", data: { toolCallId: "shell", success: true, shellExecution: { exitCode: 1 } } }, final
+  ], false],
+  "missing final report" => [calls, false],
+  "unfinished conversation" => [[final] + calls, false],
+  "missing trace" => [nil, false]
+}.each do |name, (events, success)|
+  Dir.mktmpdir("copilot-session-test") do |dir|
+    session = "#{dir}/.copilot/session-state/test-session"
+    FileUtils.mkdir_p(session)
+    File.write("#{session}/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n")) if events
+    env = { "HOME" => dir, "COPILOT_SESSION_ID" => "test-session", "RUNNER_TEMP" => dir }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", verification)
+    raise "#{name}: unexpected verification result\n#{output}" unless status.success? == success
+    raise "Final report changed" if success && File.read("#{dir}/copilot-result.md") != "#{report}\n"
+  end
+  puts "PASS #{name}"
+end
+
+publisher = review_steps.find { |step| step["name"] == "Publish perspective review" }.fetch("run")
+[[false, "create"], [true, "edit"], [false, "failure"], [false, "invalid-report"]].each do |existing, operation|
+  Dir.mktmpdir("review-publish-test") do |dir|
+    File.write("#{dir}/copilot-result.md", operation == "invalid-report" ? "Stopped" : report)
+    File.write("#{dir}/gh", <<~'SH')
+      #!/bin/bash
+      set -eu
+      printf '%s\n' "$*" >> "$RUNNER_TEMP/calls"
+      if [ "$FAIL_GH" = true ]; then exit 1; fi
+      if [ "$1 $2" = "issue list" ] && [ "$EXISTING" = true ]; then echo 42; fi
+    SH
+    FileUtils.chmod(0755, "#{dir}/gh")
+    env = {
+      "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir,
+      "EXISTING" => existing.to_s, "FAIL_GH" => (operation == "failure").to_s
+    }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", publisher)
+    expected_success = %w[create edit].include?(operation)
+    raise "#{operation}: unexpected publication status\n#{output}" unless status.success? == expected_success
+    if expected_success
+      raise "Wrong issue operation" unless File.read("#{dir}/calls").include?("issue #{operation}")
+    elsif operation == "invalid-report"
+      raise "Invalid report reached GitHub" if File.exist?("#{dir}/calls")
+    end
+  end
+  puts "PASS review publication #{operation}"
 end
 raise "Shared wrapper must restrict paths and URLs" unless wrapper_config.fetch("allow-all-paths") == false && wrapper_config.fetch("allow-all-urls") == false
 raise "Shared wrapper URL allowlist missing" unless wrapper_config.fetch("allowed-urls") == "api.github.com,github.com"

@@ -56,10 +56,18 @@ The agent names in their frontmatter must continue to resolve from the matrix va
 Copy both files again when their upstream definitions change.
 Copy the eight reviewer persona definitions from upstream `.github/agents/` as well,
 because `perspective-review` selects one of them at random.
-All participating agents must include `"graphify/*"` in their frontmatter `tools` lists.
-Reviewer personas must also include `"github/*"` and must not include `"execute"` or `"web/fetch"`.
+All participating agents must include `"read"` and `"graphify/*"` in their frontmatter `tools` lists.
+Refresh the janitor profile when upgrading:
+it now includes CLI-compatible `"read"`,
+`"edit"`,
+and `"execute"` aliases alongside its Visual Studio Code tools.
+Reviewer personas must not include `"execute"` or `"web/fetch"`.
 The workflow rejects outdated reviewer profiles before invoking Copilot.
 The workflow fails before spending Copilot tokens if a selected caller agent still has an old allowlist.
+Reviewers return their findings without shell or GitHub MCP access;
+CI creates or updates the "Perspective review" issue using the job token.
+Failed or missing agent tool execution now fails the job instead of appearing as successful no-change work.
+Session artifacts include the agent's actual `events.jsonl` trace for troubleshooting.
 
 ## Change the schedule
 
@@ -123,8 +131,10 @@ Tasks skip existing open improvement pull requests and use bounded evidence plus
 Graph queries use depth 1 and a 500-token output budget;
 agents must stop and report unavailable or failing Graphify tools instead of silently scanning the repository.
 Inspect native Copilot usage statistics in the agent step log and the per-task session log artifacts.
-RTK statistics are output-compression metrics,
-not billing totals.
+Agents now use native Git,
+GitHub CLI,
+and Make commands instead of RTK:
+Copilot's command approvals cannot distinguish RTK subcommands.
 See the [reference](../references/improvers-workflow.md#cost-controls-and-inputs) for all limits.
 
 Consumers pinned to an older SHA must update their workflow reference to a release or commit containing these changes before the next execution.
