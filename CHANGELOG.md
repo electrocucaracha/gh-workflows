@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optimized the CI workflow to publish validated changes without requiring Copilot to approve Git publication commands, now allowing agents to use native Git, GitHub CLI, and Make commands, while also excluding workflow files from suppression candidates by default unless a repository token with write access is provided, and now including detailed metrics summaries for per-model API calls and usage. [a9fb70a6](https://github.com/electrocucaracha/gh-workflows/commit/a9fb70a688cdb125246854722a2989b1591900da)
+- Optimized the CI workflow to publish validated changes without requiring Copilot to approve Git publication commands, now allowing agents to use native Git, GitHub CLI, and Make commands,
+  while also excluding workflow files from suppression candidates by default unless a repository token with write access is provided,
+  and now including detailed metrics summaries for per-model API calls and usage. [a9fb70a6](https://github.com/electrocucaracha/gh-workflows/commit/a9fb70a688cdb125246854722a2989b1591900da)
 
 ## [15.0.0] - 2026-12-15
 
