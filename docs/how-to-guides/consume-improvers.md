@@ -91,17 +91,23 @@ Review upstream changes before updating the pinned reference.
 
 ## Control cost and coverage evidence
 
-The default model is `gpt-5.4-mini`,
-autopilot continuation is disabled,
+The default model is `mai-code-2-flash` (MAI Code 2 Flash),
+using Copilot CLI 1.0.114.
+Autopilot continuation is disabled,
 and each agent step is limited to ten minutes.
 Override the model or provide coverage generation on the calling job:
 
 ```yaml
 with:
-  model: gpt-5.4-mini
   coverage-command: make coverage
   coverage-report: coverage.out
 ```
+
+Optionally set `model` to a model available to the token owner.
+MAI Code 2 Flash is currently the lowest-priced model supported by Copilot CLI:
+promotional pricing is $0.05 per million input tokens and $0.25 per million output tokens through May 17, 2027.
+See [GitHub's model pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing#pricing-tables).
+Model availability depends on the token owner's plan and organization policy.
 
 The coverage command must be trusted,
 non-interactive workflow configuration.
@@ -132,6 +138,8 @@ Each caller can continue to use `secrets: inherit`.
 The token remains tied to the account that generated it,
 including its Copilot entitlement, premium-request allowance, and expiration.
 Set `COPILOT_TOKEN_EXPIRES_AT` as an Actions variable to its actual expiration date.
+For compatibility,
+the workflow also accepts a same-named secret when the variable is unset.
 The workflow fails if the date is missing,
 less than 14 days away,
 or more than 90 days away.

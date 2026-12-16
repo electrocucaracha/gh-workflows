@@ -127,7 +127,9 @@ Provide the required secret for the workflow you call:
 
 The linter's `validate_overrides` input accepts a JSON object containing `VALIDATE_*` Super-Linter environment-variable overrides.
 The metrics workflow requires no custom secret.
-The improvers workflow defaults to `gpt-5.4-mini` with autopilot continuation disabled.
+The improvers workflow defaults to MAI Code 2 Flash with Copilot CLI 1.0.114;
+callers can override the model.
+Autopilot continuation is disabled.
 Its [cost controls reference](../../docs/references/improvers-workflow.md#cost-controls-and-inputs) describes task limits,
 coverage evidence,
 and skipped work.

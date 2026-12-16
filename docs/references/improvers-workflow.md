@@ -44,11 +44,11 @@ Tasks do not delegate to subagents or run mutation testing.
 
 Reusable callers can configure:
 
-| Input              | Default        | Purpose                                                                                |
-| ------------------ | -------------- | -------------------------------------------------------------------------------------- |
-| `model`            | `gpt-5.4-mini` | Explicit Copilot CLI model; must be available to the token owner.                      |
-| `coverage-command` | Empty          | Trusted shell command that generates a coverage report.                                |
-| `coverage-report`  | `coverage.out` | Report path used after the command, or an existing report when no command is supplied. |
+| Input              | Default            | Purpose                                                                                |
+| ------------------ | ------------------ | -------------------------------------------------------------------------------------- |
+| `model`            | `mai-code-2-flash` | Optional override; model must be available to the token owner.                         |
+| `coverage-command` | Empty              | Trusted shell command that generates a coverage report.                                |
+| `coverage-report`  | `coverage.out`     | Report path used after the command, or an existing report when no command is supplied. |
 
 Manual dispatch intentionally has no inputs to satisfy GitHub Actions security policy.
 It uses the default model and coverage settings.
@@ -83,7 +83,7 @@ Eligible coding jobs:
 1. Installs RTK for compressed command output when an agent is needed.
 1. Installs Graphify and generates a code-only graph for eligible tasks.
 1. Checks that the selected caller agent explicitly allows `"graphify/*"`.
-1. Runs Copilot CLI with an explicit model and bounded task prompt.
+1. Runs Copilot CLI 1.0.114 with the low-cost `mai-code-2-flash` model and bounded task prompt.
 1. Records the model and runtime controls alongside RTK metrics.
 1. Uploads the metrics and available Copilot session logs with distinct names per matrix entry.
 
@@ -93,6 +93,9 @@ session log artifacts are retained for seven days.
 Neither RTK savings nor task duration represents the Copilot bill.
 The workflow no longer runs plain `ccusage`,
 which does not measure these Copilot sessions.
+MAI Code 2 Flash is currently available at promotional pricing through May 17, 2027;
+see [GitHub's model pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing#pricing-tables).
+Model access depends on the token owner's plan and organization policy.
 Coding jobs use bounded shell and GitHub command-line tools,
 and the review job uses only read/search, GitHub issue, and Graphify tools.
 All jobs restrict paths to the workspace and allow network access only to GitHub domains.

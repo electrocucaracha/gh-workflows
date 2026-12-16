@@ -13,16 +13,33 @@ raise "Manual dispatch inputs must remain empty" unless events.fetch("workflow_d
 raise "Reusable workflow inputs must remain available" unless events.dig("workflow_call",
                                                                          "inputs")&.keys == ["model",
                                                                                              "coverage-command", "coverage-report"]
+raise "Model must default to the low-cost coding model" unless events.dig("workflow_call", "inputs", "model",
+                                                                         "default") == "mai-code-2-flash"
+raise "Token expiration secret must remain optional" unless events.dig("workflow_call", "secrets",
+                                                                       "COPILOT_TOKEN_EXPIRES_AT") == {
+  "required" => false
+}
 
 job = workflow.fetch("jobs").fetch("run-improvers")
 steps = job.fetch("steps")
 review_job = workflow.fetch("jobs").fetch("perspective-review")
 review_steps = review_job.fetch("steps")
+expiry_env = "${{ vars.COPILOT_TOKEN_EXPIRES_AT || secrets.COPILOT_TOKEN_EXPIRES_AT }}"
+raise "Coding job must accept the documented variable and legacy secret" unless steps.find { |step|
+  step["name"] == "Validate Copilot token expiration"
+}.fetch("env").fetch("TOKEN_EXPIRES_AT") == expiry_env
+raise "Review job must accept the documented variable and legacy secret" unless review_steps.find { |step|
+  step["name"] == "Validate Copilot token expiration"
+}.fetch("env").fetch("TOKEN_EXPIRES_AT") == expiry_env
 script = steps.find { |step| step["id"] == "evidence" }.fetch("run")
 agent = steps.find { |step| step["id"] == "copilot" }
 raise "Autopilot must be disabled" unless agent.fetch("with").fetch("autopilot") == false
 raise "Agent timeout changed" unless agent.fetch("timeout-minutes") == 10
-raise "Model default missing" unless agent.fetch("with").fetch("model").include?("gpt-5.4-mini")
+model_expression = "${{ inputs.model || 'mai-code-2-flash' }}"
+raise "Coding job must use the low-cost model by default" unless agent.fetch("with").fetch("model") == model_expression
+raise "Coding job must use a CLI version that supports MAI Code 2 Flash" unless agent.fetch("with").fetch(
+  "copilot-version"
+) == "1.0.114"
 
 graphify = JSON.parse(agent.fetch("with").fetch("mcp-config")).fetch("mcpServers").fetch("graphify")
 raise "Graphify transport missing" unless graphify.fetch("type") == "local"
@@ -67,6 +84,10 @@ raise "Review token expiration check missing" unless review_steps.any? { |step|
 }
 
 review_agent = review_steps.find { |step| step["id"] == "copilot" }.fetch("with")
+raise "Review job must use the low-cost model by default" unless review_agent.fetch("model") == model_expression
+raise "Review job must use a CLI version that supports MAI Code 2 Flash" unless review_agent.fetch(
+  "copilot-version"
+) == "1.0.114"
 raise "Review tools must be allowlisted" unless review_agent.fetch("allow-all-tools") == false && review_agent.fetch("available-tools").include?("github/*")
 raise "Review job must not expose shell execution" if review_agent.fetch("available-tools").include?("execute")
 raise "Review job must not allow arbitrary URLs" unless review_agent.fetch("allow-all-urls") == false && review_agent.fetch("allowed-urls") == "api.github.com,github.com"
