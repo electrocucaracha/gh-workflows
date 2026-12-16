@@ -9,6 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [14.1.8] - 2026-12-15
+
+### Changed
+
+- Two externally pinned tooling dependencies were refreshed to newer upstream releases, keeping the release pipeline and local commit workflow aligned with maintained tooling. [d58dbbd0](https://github.com/electrocucaracha/gh-workflows/commit/d58dbbd0add9fdcc212e33baa3e4d35dbbbc7fb6)
+
+## [14.1.7] - 2026-12-15
+
+### Changed
+
+- The reusable improvers workflow now defaults to the lower-cost MAI Code 2 Flash model, pinned to Copilot CLI 1.0.114, so calling jobs get cheaper runs without changing their own configuration. [675e1090](https://github.com/electrocucaracha/gh-workflows/commit/675e10901d05e9048b4d2be3d4b33bbacf85b5a9)
+
+## [14.1.6] - 2026-12-04
+
+### Changed
+
+- Updated the versions of the uv and Ollama setup actions to v10.4.2 and v2.1.22 respectively, ensuring users have access to the latest features and bugfixes without introducing any breaking behavior or migration requirements. [0d2d3209](https://github.com/electrocucaracha/gh-workflows/commit/0d2d32092365e7aeb82c1bce84ce9dfeb7752a68)
+
+## [14.1.5] - 2026-11-27
+
+### Changed
+
+- Upgraded dependencies to latest versions, including uv v10.4.0, ollama v2.1.21, and markdownlint-cli v0.50.1, and updated the .pre-commit-config.yaml file accordingly. [80945018](https://github.com/electrocucaracha/gh-workflows/commit/80945018003e7ccd6bbc4516d6351d1339fc4049)
+
+## [14.1.4] - 2026-11-27
+
+### Changed
+
+- Updated dependencies to their latest versions, ensuring the project utilizes the most current dependencies. [e6fd29b5](https://github.com/electrocucaracha/gh-workflows/commit/e6fd29b5c2f5c335b558b80cf250f5b2c9cf3c50)
+
+## [14.1.3] - 2026-11-20
+
+### Changed
+
+- Updated versions files to use newer dependencies, specifically actions/setup-go v7.1.0 and setup-rtk v14.1.1, and ai-prepare-commit-msg v20.15.1, affecting workflows for improvers, metrics, and update. [33181ded](https://github.com/electrocucaracha/gh-workflows/commit/33181ded01936a90d3a912b53439821dfab439dc)
+
+## [14.1.2] - 2026-11-20
+
+### Changed
+
+- Updated dependencies to improve stability and security. [e92e7ab4](https://github.com/electrocucaracha/gh-workflows/commit/e92e7ab400d920774b61dc7b10bb70d147618767)
+
+## [14.1.1] - 2026-11-16
+
+### Changed
+
+- Centralized Copilot command approvals with a declarative approval system, eliminating the risk of accidental tool overexposure and reducing the complexity of command restrictions. [71e4e96b](https://github.com/electrocucaracha/gh-workflows/commit/71e4e96b50b203c2b8e7d680859c5c3136d8acc3)
+
+## [14.1.0] - 2026-11-16
+
+### Added
+
+- Enabled comprehensive release notes for versions 13.4.0 through 14.0.0, detailing improvements in failure reporting, enhanced documentation, simplified workflows, and hardened sensitive data handling, with no breaking changes or migration requirements. [042be7b9](https://github.com/electrocucaracha/gh-workflows/commit/042be7b9a31d04498dfe486871c59716b2d8119d)
+
 ## [14.0.0] - 2026-11-16
 
 ### Removed
