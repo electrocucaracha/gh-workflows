@@ -16,9 +16,10 @@ repos:
       - id: trailing-whitespace
       - id: check-yaml
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1-1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
+        language_version: python3.11
         args: ["-x"]
   - repo: https://opendev.org/openstack/bashate.git
     rev: 2.1.1
@@ -60,7 +61,7 @@ repos:
         language: system
         pass_filenames: false
   - repo: https://github.com/electrocucaracha/ai-prepare-commit-msg
-    rev: v20.18.1
+    rev: v20.19.0
     hooks:
       - id: ai-prepare-commit
         stages:
