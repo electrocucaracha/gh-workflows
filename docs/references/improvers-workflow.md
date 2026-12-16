@@ -73,6 +73,16 @@ Non-Go report excerpts are limited to 160 lines of at most 500 characters each.
 The generated `.improvers-evidence.txt` is excluded from Git and must not be committed.
 Treat coverage commands as trusted workflow configuration,
 not untrusted issue or pull request text.
+Workflow files are excluded from suppression candidates by default.
+Without an optional `WORKFLOW_TOKEN`,
+agents must choose improvements outside `.github/workflows/`,
+and CI rejects any workflow-file diff before publication.
+To enable these edits,
+provide a repository token with **Contents: write**,
+**Pull requests: write**,
+and **Workflows: write** (or a classic token's `workflow` scope).
+The built-in job token cannot push workflow-file changes;
+increasing `contents` permissions does not grant that capability.
 
 ## Setup performed on the runner
 
@@ -83,10 +93,18 @@ Eligible coding jobs:
 1. Installs Graphify and generates a code-only graph for eligible tasks.
 1. Checks that the selected caller agent explicitly allows `"read"` and `"graphify/*"`.
 1. Approves workspace file access and the four read-only Graphify navigation tools separately from tool visibility.
-1. Configures the bot commit identity and GitHub CLI credential helper for pushes using the job token.
 1. Runs Copilot CLI 1.0.114 with the low-cost `mai-code-2-flash` model and bounded task prompt.
 1. Verifies successful agent tool execution and a final report before accepting the result.
-1. Records the model and runtime controls.
+1. Publishes the local diff through ordinary CI Git commands,
+   using the bot commit identity and job token (or optional `WORKFLOW_TOKEN`).
+   No diff means no pull request.
+   Commit hooks remain enabled,
+   and commit/push/pull-request failures fail the job.
+1. Records model usage,
+   AI credits,
+   API duration,
+   tool failures,
+   and permission denials from the session events even when the job fails.
 1. Uploads metrics,
    process logs,
    and the session's `events.jsonl` tool-call trace with distinct names per matrix entry.
@@ -94,13 +112,27 @@ Eligible coding jobs:
 The summary job merges available metrics into the GitHub Actions job summary even when a coding or review job fails.
 Native Copilot usage statistics remain visible in the agent step's log;
 session log artifacts are retained for seven days.
+The metrics summary reads the last `session.shutdown` accounting snapshot once,
+without summing duplicate per-agent or provider copies.
+Per-model API calls,
+input,
+cached input,
+output,
+and reasoning tokens are reported separately.
+Cached input is already included in input tokens;
+reasoning is a subset of output.
+AI credits use `totalNanoAiu / 1,000,000,000`,
+not premium-request units or model prices.
+Skipped agents explicitly report no usage;
+missing traces or interrupted sessions report usage as unavailable rather than zero.
+These CLI-reported values are not an invoice.
 Task duration does not represent the Copilot bill.
 The workflow no longer runs plain `ccusage`,
 which does not measure these Copilot sessions.
 MAI Code 2 Flash is currently available at promotional pricing through May 17, 2027;
 see [GitHub's model pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing#pricing-tables).
 Model access depends on the token owner's plan and organization policy.
-Coding jobs use bounded shell and GitHub command-line tools,
+Coding agents use bounded local shell tools,
 and the review agent uses only local read/search and Graphify tools.
 CI publishes the validated final review through GitHub CLI using the job token,
 updating the existing open "Perspective review" issue rather than creating a duplicate.
@@ -135,16 +167,25 @@ actionlint .github/workflows/improvers.yml
 
 ## Copilot CLI policy
 
-Coding jobs use an explicit allowlist for native Git and GitHub CLI subcommands and the Make executable.
-This includes staging and committing validated changes before pushing.
+Coding agents use an explicit allowlist for read-only Git inspection and the Make executable.
+They edit and validate locally,
+but do not stage,
+commit,
+push,
+or create pull requests.
+CI handles those operations after successful session verification,
+avoiding interactive CLI approvals for Git configuration overrides and commit commands.
 Make targets are constrained by the task prompt,
 not by CLI command approvals,
 which recognize `make` but not individual targets.
+Run validation through the specified Make targets rather than direct language runners,
+which are not approved.
+Agents stop on a permission denial rather than retrying commands with disabled hooks or signing.
 RTK installation and automatic command rewriting are disabled:
 the CLI treats wrapped commands as `rtk`,
 so approving individual RTK subcommands does not work.
 Approving the entire RTK executable would also permit its arbitrary-command proxy.
-The review job has no shell execution or web-fetch capability;
+The review agent has no shell execution or web-fetch capability;
 only its deterministic publication step can write a GitHub issue.
 All jobs restrict paths to the checked-out workspace and URLs to GitHub.
 CLI `available-tools` uses concrete names such as `view`,

@@ -19,6 +19,7 @@ raise "Token expiration secret must remain optional" unless events.dig("workflow
                                                                        "COPILOT_TOKEN_EXPIRES_AT") == {
   "required" => false
 }
+raise "Workflow-edit token must be optional" unless events.dig("workflow_call", "secrets", "WORKFLOW_TOKEN", "required") == false
 
 job = workflow.fetch("jobs").fetch("run-improvers")
 steps = job.fetch("steps")
@@ -110,24 +111,9 @@ raise "Shared wrapper must disable unrestricted tools" unless wrapper_config.fet
 raise "RTK auto-rewriting would invalidate native command approvals" if steps.any? { |step|
   step.fetch("uses", "").include?("/setup-rtk@")
 }
-git_setup = steps.find { |step| step["name"] == "Configure Git identity and authentication" }
-raise "Git authentication must use the repository token" unless git_setup.dig("env", "GH_TOKEN") == "${{ github.token }}"
-raise "Git setup must run only for eligible tasks" unless git_setup.fetch("if") == "steps.evidence.outputs.run == 'true'"
-Dir.mktmpdir("improvers-git-test") do |dir|
-  system("git", "init", "-q", dir, exception: true)
-  File.write("#{dir}/gh", "#!/bin/bash\nset -eu\n[ \"$*\" = 'auth setup-git --hostname github.com' ]\n[ \"$GH_TOKEN\" = test-token ]\n")
-  FileUtils.chmod(0755, "#{dir}/gh")
-  output, status = Open3.capture2e({
-    "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "GH_TOKEN" => "test-token"
-  }, "bash", "-c", git_setup.fetch("run"), chdir: dir)
-  raise "Bot identity/authentication setup failed\n#{output}" unless status.success?
-  email, status = Open3.capture2e("git", "config", "user.email", chdir: dir)
-  raise "Bot commit identity missing" unless status.success? && email.strip == "41898282+github-actions[bot]@users.noreply.github.com"
-end
 [
   ["Coding workflow", steps, agent, [
-    "git grep", "git status", "git diff", "git checkout", "git add", "git commit", "git push",
-    "gh pr create", "make"
+    "git grep", "git status", "git diff", "make"
   ]],
   ["Shared wrapper", wrapper.fetch("runs").fetch("steps"), wrapper_cli, [
     "git diff", "gh issue list", "gh issue create", "gh issue edit",
@@ -227,6 +213,166 @@ final = { type: "assistant.message", data: { content: report } }
   end
   puts "PASS #{name}"
 end
+
+pr_step = steps.find { |step| step["name"] == "Publish improvement pull request" }
+raise "Publishing must use a separate optional repository token" unless pr_step.dig("env", "GH_TOKEN") == "${{ secrets.WORKFLOW_TOKEN || github.token }}"
+raise "Publishing must follow session verification" unless steps.index(pr_step) > steps.index(steps.find { |step| step["id"] == "verify" })
+%w[change no-change workflow-blocked workflow-authorized hook-failure push-failure pr-failure].each do |scenario|
+  Dir.mktmpdir("improvers-publish-test") do |dir|
+    workspace = "#{dir}/repo"
+    remote = "#{dir}/remote.git"
+    FileUtils.mkdir_p(["#{dir}/bin", "#{workspace}/.git"])
+    env = {
+      "HOME" => dir, "GIT_CONFIG_NOSYSTEM" => "1",
+      "PATH" => "#{dir}/bin:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir,
+      "GH_TOKEN" => "test-token", "GH_CALLS" => "#{dir}/gh-calls",
+      "BRANCH" => "improver-test", "TITLE" => "test: improve repository", "DEFAULT_BRANCH" => "main",
+      "ALLOW_WORKFLOW_EDITS" => (scenario == "workflow-authorized").to_s,
+      "COVERAGE_REPORT" => "coverage.out",
+      "FAIL_PR" => (scenario == "pr-failure").to_s
+    }
+    git = lambda do |*args|
+      output, status = Open3.capture2e(env, "git", *args, chdir: workspace)
+      raise "Git fixture failed: #{args.inspect}\n#{output}" unless status.success?
+      output.strip
+    end
+    git.call("init", "-q", "-b", "main")
+    git.call("config", "user.name", "Test")
+    git.call("config", "user.email", "test@example.invalid")
+    File.write("#{workspace}/main.txt", "original\n")
+    File.write("#{workspace}/obsolete.txt", "obsolete\n")
+    git.call("add", "main.txt", "obsolete.txt")
+    git.call("commit", "-qm", "Initial")
+    original = git.call("rev-parse", "HEAD")
+    git.call("init", "-q", "--bare", remote)
+    git.call("remote", "add", "origin", scenario == "push-failure" ? "#{dir}/missing.git" : remote)
+    File.write("#{dir}/bin/gh", <<~'SH')
+      #!/bin/bash
+      set -eu
+      [ "$GH_TOKEN" = test-token ]
+      printf '%s\n' "$*" >> "$GH_CALLS"
+      if [ "$1 $2" = "pr create" ] && [ "$FAIL_PR" = true ]; then exit 1; fi
+    SH
+    FileUtils.chmod(0755, "#{dir}/bin/gh")
+    File.write("#{dir}/copilot-result.md", "Validated focused improvement.\n")
+    File.write("#{workspace}/.git/info/exclude", "/graphify-out/\n/.improvers-evidence.txt\n")
+    FileUtils.mkdir_p("#{workspace}/graphify-out")
+    File.write("#{workspace}/graphify-out/graph.json", "{}")
+    File.write("#{workspace}/.improvers-evidence.txt", "generated evidence\n")
+    File.write("#{workspace}/coverage.out", "generated coverage\n")
+    if scenario.start_with?("workflow-")
+      FileUtils.mkdir_p("#{workspace}/.github/workflows")
+      File.write("#{workspace}/.github/workflows/ci.yml", "name: test\n")
+    elsif scenario != "no-change"
+      File.write("#{workspace}/main.txt", "improved\n")
+      if scenario == "change"
+        File.write("#{workspace}/new [test].txt", "new test\n")
+        File.delete("#{workspace}/obsolete.txt")
+      end
+    end
+    if scenario == "hook-failure"
+      File.write("#{workspace}/.git/hooks/pre-commit", "#!/bin/sh\nexit 1\n")
+      FileUtils.chmod(0755, "#{workspace}/.git/hooks/pre-commit")
+    end
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", pr_step.fetch("run"), chdir: workspace)
+    success = %w[change no-change workflow-authorized].include?(scenario)
+    raise "#{scenario}: unexpected publication status\n#{output}" unless status.success? == success
+    calls = File.exist?("#{dir}/gh-calls") ? File.read("#{dir}/gh-calls") : ""
+    if scenario == "no-change" || scenario == "workflow-blocked"
+      raise "#{scenario}: publication must not start" unless calls.empty? && git.call("rev-parse", "HEAD") == original
+    elsif %w[change workflow-authorized].include?(scenario)
+      raise "Pull request not created" unless calls.include?("pr create")
+      raise "Bot identity missing" unless git.call("log", "-1", "--format=%ae") == "41898282+github-actions[bot]@users.noreply.github.com"
+      raise "Commit trailer missing" unless git.call("log", "-1", "--format=%B").include?("Co-authored-by: Copilot")
+      raise "Generated files committed" if git.call("ls-tree", "-r", "--name-only", "HEAD").match?(/graphify-out|improvers-evidence|coverage\.out/)
+      if scenario == "change"
+        tree = git.call("ls-tree", "-r", "--name-only", "HEAD")
+        raise "New file or deletion was lost" unless tree.include?("new [test].txt") && !tree.include?("obsolete.txt")
+      end
+      raise "Branch not pushed" unless git.call("--git-dir=#{remote}", "rev-parse", "refs/heads/improver-test") == git.call("rev-parse", "HEAD")
+    else
+      raise "#{scenario}: should not create a PR" if scenario != "pr-failure" && calls.include?("pr create")
+    end
+  end
+  puts "PASS CI publication #{scenario}"
+end
+
+metrics = steps.find { |step| step["name"] == "Collect Copilot usage metrics" }.fetch("run")
+review_metrics = review_steps.find { |step| step["name"] == "Record review metrics" }.fetch("run")
+raise "Coding and review usage collection must match" unless metrics.sub('"metrics-${{ matrix.id }}.md"', "metrics-perspective-review.md") == review_metrics
+usage = {
+  totalNanoAiu: 895097000, aiCreditsStatus: "complete", totalApiDurationMs: 115474,
+  modelMetrics: {
+    "mai-code-2-flash" => {
+      requests: { count: 32, cost: 1 },
+      usage: { inputTokens: 760920, cacheReadTokens: 681984, outputTokens: 6377, reasoningTokens: 3249 }
+    }
+  }
+}
+usage_event = { type: "session.shutdown", data: usage.merge(accountingSnapshot: usage) }
+usage_tools = [
+  { type: "tool.execution_complete", data: { success: true, shellExecution: { exitCode: 0 } } },
+  { type: "tool.execution_complete", data: { success: false } },
+  { type: "permission.completed", data: { result: { kind: "denied-no-approval-rule-and-could-not-request-from-user" } } }
+]
+{
+  "recorded accounting shape" => [usage_tools + [usage_event], true, "AI credits: 0.895097 (status: complete)."],
+  "missing shutdown" => [[{ type: "session.start" }], true, "Usage unavailable"],
+  "missing trace" => [nil, true, "::warning::Copilot session trace is missing"],
+  "skipped" => [nil, false, "Skipped; no Copilot usage."],
+  "missing credit field" => [[{ type: "session.shutdown", data: { modelMetrics: {} } }], true, "AI credits: unavailable"],
+  "zero credits" => [[{ type: "session.shutdown", data: usage.merge(totalNanoAiu: 0) }], true, "AI credits: 0 "]
+}.each do |name, (events, ran, expected)|
+  Dir.mktmpdir("improvers-metrics-test") do |dir|
+    FileUtils.mkdir_p("#{dir}/.copilot/session-state/test")
+    File.write("#{dir}/.copilot/session-state/test/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n")) if events
+    env = {
+      "HOME" => dir, "COPILOT_SESSION_ID" => "test", "GITHUB_STEP_SUMMARY" => "#{dir}/summary",
+      "METRICS_NAME" => "Test task", "MODEL" => "mai-code-2-flash", "AGENT_RAN" => ran.to_s,
+      "CLI_OUTCOME" => "success", "VERIFY_OUTCOME" => "failure"
+    }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", review_metrics, chdir: dir)
+    raise "#{name}: metrics failed\n#{output}" unless status.success?
+    summary = File.read("#{dir}/summary")
+    raise "#{name}: missing usage result\n#{summary}" unless summary.include?(expected)
+    raise "Metrics artifact differs from summary" unless File.read("#{dir}/metrics-perspective-review.md") == summary
+    if name == "recorded accounting shape"
+      raise "Usage counters missing or double-counted" unless summary.include?("| mai-code-2-flash | 32 | 760920 | 681984 | 6377 | 3249 |")
+      raise "API time missing" unless summary.include?("115.474")
+      raise "Tool failures missing" unless summary.include?("Tool calls completed: 2; failed: 1.")
+      raise "Permission denials missing" unless summary.include?("Permission denials: 1.")
+      raise "Failed validation hidden" unless summary.include?("session verification: `failure`")
+    end
+  end
+  puts "PASS metrics #{name}"
+end
+
+[[false, false], [true, false], [false, true]].each do |workflow_token, source_candidate|
+  Dir.mktmpdir("improvers-candidates-test") do |dir|
+    workspace = "#{dir}/repo"
+    FileUtils.mkdir_p(["#{workspace}/.github/workflows", "#{dir}/bin"])
+    system("git", "init", "-q", workspace, exception: true)
+    File.write("#{workspace}/.github/workflows/ci.yml", "# yamllint disable-line rule:truthy\non: push\n")
+    File.write("#{workspace}/main.py", "import os  # noqa\n") if source_candidate
+    _, status = Open3.capture2e("git", "add", ".", chdir: workspace)
+    raise "Candidate fixture setup failed" unless status.success?
+    File.write("#{dir}/bin/gh", "#!/bin/sh\necho 0\n")
+    FileUtils.chmod(0755, "#{dir}/bin/gh")
+    env = {
+      "PATH" => "#{dir}/bin:#{ENV.fetch('PATH')}", "TASK_ID" => "remove-ignored-rules",
+      "BRANCH" => "test", "ALLOW_WORKFLOW_EDITS" => workflow_token.to_s,
+      "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => "#{dir}/output", "GITHUB_STEP_SUMMARY" => "#{dir}/summary"
+    }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", script, chdir: workspace)
+    raise "Candidate discovery failed\n#{output}" unless status.success?
+    evidence = File.read("#{workspace}/.improvers-evidence.txt")
+    candidates = evidence.lines.reject { |line| line.start_with?("Do not modify") }.join
+    raise "Workflow candidate authorization mismatch" unless candidates.include?(".github/workflows/ci.yml") == workflow_token
+    raise "Source suppression was lost" if source_candidate && !candidates.include?("main.py")
+    raise "Workflow-only run must skip without authorization" unless File.read("#{dir}/output").end_with?("run=#{workflow_token || source_candidate}\n")
+  end
+end
+puts "PASS workflow candidate authorization and source fallback"
 
 publisher = review_steps.find { |step| step["name"] == "Publish perspective review" }.fetch("run")
 [[false, "create"], [true, "edit"], [false, "failure"], [false, "invalid-report"]].each do |existing, operation|
@@ -346,6 +492,7 @@ def check_case(script, name, task: "reduce-tech-debt", env: {}, files: {}, eligi
       "BRANCH" => "test-improvement",
       "COVERAGE_COMMAND" => "",
       "COVERAGE_REPORT" => "coverage.out",
+      "ALLOW_WORKFLOW_EDITS" => "false",
       "RUNNER_TEMP" => dir,
       "GITHUB_OUTPUT" => "#{dir}/output",
       "GITHUB_STEP_SUMMARY" => "#{dir}/summary"
@@ -359,7 +506,7 @@ def check_case(script, name, task: "reduce-tech-debt", env: {}, files: {}, eligi
     evidence = "#{dir}/.improvers-evidence.txt"
     if eligible
       raise "#{name}: missing evidence" unless File.size?(evidence)
-      raise "#{name}: unbounded evidence" unless File.readlines(evidence).length <= 165
+      raise "#{name}: unbounded evidence" unless File.readlines(evidence).length <= 168
 
       if task == "improve-code-coverage"
         raise "#{name}: unbounded report line" unless File.readlines(evidence).all? { |line| line.chomp.length <= 500 }

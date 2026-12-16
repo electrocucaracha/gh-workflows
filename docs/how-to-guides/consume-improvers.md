@@ -43,6 +43,22 @@ even with workflow-level `permissions: read-all`.
 The `secrets: inherit` setting makes the caller's `COPILOT_TOKEN` available to the reusable workflow.
 See the [workflow permission catalog](../../.github/workflows/README.md#job-permissions) for every workflow's requirements.
 
+### Enable workflow-file improvements (optional)
+
+By default,
+agents leave `.github/workflows/` unchanged because the built-in job token cannot push workflow-file updates.
+Other improvements still run normally.
+To enable workflow edits,
+configure `WORKFLOW_TOKEN` with access to the consuming repository and **Contents: write**,
+**Pull requests: write**,
+and **Workflows: write**.
+A classic personal access token needs the `workflow` scope as well as repository access.
+Pass it through `secrets: inherit` or explicitly as `WORKFLOW_TOKEN`.
+This token is separate from the Copilot authentication token.
+Without it,
+workflow-file suppression candidates are excluded,
+and unexpected workflow edits fail before publication.
+
 ## Install the required agents
 
 Keep these files in the consuming repository:
@@ -68,6 +84,12 @@ Reviewers return their findings without shell or GitHub MCP access;
 CI creates or updates the "Perspective review" issue using the job token.
 Failed or missing agent tool execution now fails the job instead of appearing as successful no-change work.
 Session artifacts include the agent's actual `events.jsonl` trace for troubleshooting.
+Coding agents leave validated changes uncommitted;
+CI creates the branch,
+commit,
+and pull request without asking Copilot to approve Git publication commands.
+Agents must use the requested Make targets for testing,
+not unapproved direct Python or other language commands.
 
 ## Change the schedule
 
@@ -131,6 +153,16 @@ Tasks skip existing open improvement pull requests and use bounded evidence plus
 Graph queries use depth 1 and a 500-token output budget;
 agents must stop and report unavailable or failing Graphify tools instead of silently scanning the repository.
 Inspect native Copilot usage statistics in the agent step log and the per-task session log artifacts.
+The merged metrics summary now includes actual per-model API calls and token counts,
+AI credits,
+API time,
+tool failures,
+and permission denials from the session trace.
+Cached input is included in input tokens,
+not added to them.
+Interrupted or missing accounting is marked unavailable,
+not zero;
+skipped tasks are reported separately.
 Agents now use native Git,
 GitHub CLI,
 and Make commands instead of RTK:

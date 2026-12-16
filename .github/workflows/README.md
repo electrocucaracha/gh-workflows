@@ -149,6 +149,9 @@ and skipped work.
   If updates modify files under `.github/workflows/`,
   also grant **Workflows: write** for a fine-grained token or the `workflow` scope for a classic personal access token.
   Job-level `permissions` do not change this separately supplied token's scopes.
+  Improvers also accept this secret optionally for publishing changes to `.github/workflows/`.
+  Without it,
+  improvers exclude workflow-file edits and use the built-in job token for other changes.
 - The release workflow uses only `GITHUB_TOKEN`;
   no custom secret is required.
   Dispatch `release.yml` to propose the changelog,
