@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [15.1.0] - 2026-12-16
+
+### Added
+
+- Optimized the CI workflow to publish validated changes without requiring Copilot to approve Git publication commands, now allowing agents to use native Git, GitHub CLI, and Make commands, while also excluding workflow files from suppression candidates by default unless a repository token with write access is provided, and now including detailed metrics summaries for per-model API calls and usage. [a9fb70a6](https://github.com/electrocucaracha/gh-workflows/commit/a9fb70a688cdb125246854722a2989b1591900da)
+
+## [15.0.0] - 2026-12-15
+
+### Removed
+
+- Enabled native Git, GitHub CLI, and Make commands for Copilot agent approvals, and disabled the built-in GitHub MCP due to a remote transport header mismatch, resulting in reviewers returning a report instead of publishing an issue. [fb685026](https://github.com/electrocucaracha/gh-workflows/commit/fb68502676e381616d2f5d6ceef9b25eb3e8e2f9)
+
+## [14.2.0] - 2026-12-15
+
+### Added
+
+- Release notes for versions 14.1.0 through 14.1.8 were missing from the version history, so this change backfills them to keep the documented record aligned with what actually shipped between the 14.0.0 release and the current patch series. [125ff685](https://github.com/electrocucaracha/gh-workflows/commit/125ff6855e56f6d1b7f4d0c768b816947b6eca2b)
+
 ## [14.1.8] - 2026-12-15
 
 ### Changed
@@ -219,18 +237,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Optimized project configuration by disabling unnecessary rule suppressions, allowing users to re-enable previously disabled rules in the .yaml-lint.yml file. [808bc224](https://github.com/electrocucaracha/gh-workflows/commit/808bc2248e4d6d173eb982c9a4275823fe53fb4d)
 
-## [10.0.0] - 2026-10-15
-
-### Removed
-
-- Simplified the configuration to allow GitHub Actions' on: trigger key to be parsed as a boolean by enabling the editorconfig-checker Charset rule and introducing a shared yamllint config, making redundant inline suppressions safe to delete. [73785c4b](https://github.com/electrocucaracha/gh-workflows/commit/73785c4bc0b25bebff2e75dd8195b6328052e3af)
-
-## [9.5.3] - 2026-10-15
-
-### Changed
-
-- Simplified lint tooling configuration to prevent pre-commit hook failures by resolving issues with bashate and jscpd checks. [1ac0a9cc](https://github.com/electrocucaracha/gh-workflows/commit/1ac0a9cca5644c7d16831a02fa8a78251094420b)
-
 ## [9.5.2] - 2026-10-15
 
 ### Changed
@@ -242,6 +248,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Updated the pre-commit configuration to utilize the latest version of the ai-prepare-commit-msg hook, v20.3.4, which incorporates upstream fixes and improvements. [50a6dd6e](https://github.com/electrocucaracha/gh-workflows/commit/50a6dd6ecfb6282bf3a8004e076e1bbe8dfcb6f8)
+
+## [10.0.0] - 2026-10-15
+
+### Removed
+
+- Simplified the configuration to allow GitHub Actions' on: trigger key to be parsed as a boolean by enabling the editorconfig-checker Charset rule and introducing a shared yamllint config, making redundant inline suppressions safe to delete. [73785c4b](https://github.com/electrocucaracha/gh-workflows/commit/73785c4bc0b25bebff2e75dd8195b6328052e3af)
+
+## [9.5.3] - 2026-10-15
+
+### Changed
+
+- Simplified lint tooling configuration to prevent pre-commit hook failures by resolving issues with bashate and jscpd checks. [1ac0a9cc](https://github.com/electrocucaracha/gh-workflows/commit/1ac0a9cca5644c7d16831a02fa8a78251094420b)
 
 ## [9.5.0] - 2026-10-11
 
