@@ -119,6 +119,7 @@ jobs:
   improvers:
     name: Run Quality Improvers
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       issues: write
@@ -126,10 +127,11 @@ jobs:
     secrets: inherit
 ```
 
-The calling job grants permission to push branches,
+The calling job grants permission to retrieve previous Engram memory artifacts,
+push branches,
 open pull requests,
 and create or update the perspective review issue.
-Omitting `issues: write` makes the reusable workflow invalid,
+Omitting `actions: read` or `issues: write` makes the reusable workflow invalid,
 even with workflow-level `permissions: read-all`.
 
 For an example consuming repository,

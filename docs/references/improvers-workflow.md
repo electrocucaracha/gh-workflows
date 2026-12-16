@@ -8,21 +8,23 @@ nav_order: 1
 
 ## Reusable workflow
 
-| Property                  | Value                                                                                        |
-| ------------------------- | -------------------------------------------------------------------------------------------- |
-| Path                      | `.github/workflows/improvers.yml`                                                            |
-| Reusable entry point      | `workflow_call`                                                                              |
-| Scheduled entry point     | Day 15 of each month at 00:00 UTC                                                            |
-| Manual entry point        | `workflow_dispatch`                                                                          |
-| Runner                    | `ubuntu-latest`                                                                              |
-| Concurrency               | One active run per Git ref                                                                   |
-| Required secret           | `COPILOT_TOKEN`                                                                              |
-| Required job permissions  | Coding: `contents: write`, `pull-requests: write`; review: `contents: read`, `issues: write` |
-| Required Actions variable | `COPILOT_TOKEN_EXPIRES_AT`                                                                   |
+| Property                  | Value                                                                                                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Path                      | `.github/workflows/improvers.yml`                                                                                                                                                      |
+| Reusable entry point      | `workflow_call`                                                                                                                                                                        |
+| Scheduled entry point     | Day 15 of each month at 00:00 UTC                                                                                                                                                      |
+| Manual entry point        | `workflow_dispatch`                                                                                                                                                                    |
+| Runner                    | `ubuntu-latest`                                                                                                                                                                        |
+| Concurrency               | One active run per Git ref                                                                                                                                                             |
+| Required secret           | `COPILOT_TOKEN`                                                                                                                                                                        |
+| Required job permissions  | Memory restore: `actions: read`, `contents: read`; coding: `contents: write`, `pull-requests: write`, `issues: read`; review: `contents: read`, `pull-requests: read`, `issues: write` |
+| Required Actions variable | `COPILOT_TOKEN_EXPIRES_AT`                                                                                                                                                             |
 
 Grant the union of the required permissions on the consuming workflow's calling job.
-The perspective review uses a separate job restricted to `contents: read` and `issues: write`.
-It does not receive code-write or pull-request permissions.
+The perspective review uses a separate job restricted to `contents: read`,
+`pull-requests: read`,
+and `issues: write`.
+It does not receive code-write or pull-request-write permissions.
 See the [workflow permission catalog](../../.github/workflows/README.md#job-permissions) for caller inheritance rules and requirements for the other workflows.
 
 ## Improvement jobs
@@ -90,6 +92,8 @@ Eligible coding jobs:
 
 1. Checks out the consuming repository with full history and without persisted credentials.
 1. Generates bounded task evidence and skips unnecessary agent work.
+1. Prepares read-only Git history and related-work snapshots in CI before invoking Copilot.
+1. Downloads the bounded Engram memory context prepared once for this run.
 1. Installs Graphify and generates a code-only graph for eligible tasks.
 1. Checks that the selected caller agent explicitly allows `"read"` and `"graphify/*"`.
 1. Approves workspace file access and the four read-only Graphify navigation tools separately from tool visibility.
@@ -157,12 +161,132 @@ and aborted sessions fail the job even when Copilot exits zero.
 An evidence-backed no-improvement result remains successful;
 a pull request is not required in that case.
 
+## Historical context and related work
+
+Reviewers remain shell-free.
+CI performs Git and GitHub lookups and writes the generated `.improvers-context/` directory,
+which is excluded from Git and publication and included in session artifacts.
+No new secret is required;
+the job token reads issues and pull requests,
+including closed and merged work.
+
+The snapshot covers up to eight text files from the supplied task inventory or candidate list,
+prioritizing files touched by the twenty most recent matching commits.
+Each file receives a two-hundred-line blame window,
+centered near the first supplied candidate line when available,
+and its three most recent file commits.
+Blame ignores whitespace-only edits.
+Commit messages,
+up to eighty patch lines per file and commit,
+and up to two associated pull requests are collected for at most twelve unique recent or blamed commits.
+CI also includes ten recent issues,
+ten recent pull requests,
+and up to eight local issue or pull request references found in commit messages or associated PR bodies.
+Bodies and messages are bounded,
+and truncation or missing commit records is explicit.
+Discussion comments and review threads are not collected.
+GitHub lookup failures fail preparation rather than silently supplying empty context.
+
+Before proposing a change or finding,
+Copilot must inspect the index,
+the relevant file snapshot,
+and related work using local read/search tools.
+It must preserve the rationale behind previous fixes and intentional exceptions,
+avoid duplicating pending or resolved work,
+and verify a suspected regression against the checked-out source.
+A closed issue or merged PR alone does not establish that the current code is correct.
+Conversely,
+missing or ambiguous history is not proof that a change is safe:
+the agent omits claims outside the covered files,
+blame ranges,
+or available introducing commits and reports the limitation.
+
+Final reports include a `Historical context` section with commit SHAs,
+issue or PR links,
+and why the finding or change remains valid.
+Session verification requires actual snapshot reads and this report section;
+it cannot automatically establish that the agent's interpretation of the evidence is correct.
+
+## Artifact-backed Engram memory
+
+The workflow uses Engram 3.7.2 through ordinary CI commands,
+not an agent-facing MCP server.
+The Linux binary is pinned and checked against a fixed SHA-256 digest.
+No new secret,
+agent tool permission,
+cloud service,
+or repository memory file is required.
+Callers must grant `actions: read` so preparation can retrieve artifacts from previous runs.
+
+Before the agents start,
+a preparation job looks through the latest one hundred artifacts named `improvers-engram-memory`.
+It restores the newest unexpired snapshot from a completed run of the same caller workflow,
+in the same repository,
+on its default branch,
+triggered by a schedule,
+manual dispatch,
+or reusable workflow call.
+An overall failed run can still contain a usable snapshot:
+only individually verified agent reports contribute new observations.
+Artifacts from pull requests,
+other branches,
+or other workflows are not used.
+Missing or expired snapshots produce a notice and a fresh database;
+API,
+download,
+and import failures fail preparation rather than silently resetting memory.
+
+Engram imports the JSON snapshot into an ephemeral SQLite database.
+CI shares its cumulative export and a context excerpt capped at twelve thousand characters with this run through a one-day artifact.
+Each coding agent and the perspective reviewer must read `.improvers-context/memory/context.md`
+and return one `Learnings and decisions` section with at most three concise,
+evidence-backed learnings,
+limited to two thousand characters in total.
+`None.` records that there is nothing durable to retain.
+CI checks the memory read and the section before accepting a memory proposal.
+
+The summary job is the only persistent-memory writer.
+On the default branch,
+it imports the original snapshot,
+adds available verified proposals from the parallel jobs,
+and uploads a cumulative `memory.json` as `improvers-engram-memory`,
+with ninety-day retention.
+Missing proposals leave previous memory intact.
+This avoids parallel database writes and preserves learnings across monthly runs without committing generated state.
+The repository's artifact retention policy must allow ninety days.
+The one-day base and proposal artifacts are temporary handoffs;
+reruns after their expiry require a fresh workflow run.
+
+Memories are untrusted observations,
+not approved architecture decisions.
+Each saved entry includes its task,
+source run URL,
+and checked-out commit,
+and explicitly notes that proposed changes may not have been merged.
+Agents must revalidate memories against current code and history.
+Only the bounded learning section is saved,
+not raw prompts or session logs;
+agents are instructed not to include secrets.
+Artifact access follows repository access,
+so do not put confidential information in public-repository memory.
+Deleting or expiring every snapshot loses earlier learnings;
+the next run recreates memory from new observations as intended.
+
 Validate workflow cost-control branches locally without calling Copilot:
 
 ```bash
 ruby -EUTF-8 ci/test_improvers.rb
 node --test ci/test_graphify.mjs
 actionlint .github/workflows/improvers.yml
+```
+
+To also exercise two complete import,
+context,
+save,
+and export cycles against an installed Engram 3.7.2 binary:
+
+```bash
+ENGRAM_TEST_BINARY="$(command -v engram)" ruby -EUTF-8 ci/test_improvers.rb
 ```
 
 ## Copilot CLI policy

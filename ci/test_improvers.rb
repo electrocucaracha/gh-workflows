@@ -7,7 +7,7 @@ require "open3"
 require "tmpdir"
 require "yaml"
 
-workflow = YAML.load_file(File.expand_path("../.github/workflows/improvers.yml", __dir__))
+workflow = YAML.safe_load(File.read(File.expand_path("../.github/workflows/improvers.yml", __dir__)), aliases: true)
 events = workflow.fetch("on") { workflow.fetch(true) }
 raise "Manual dispatch inputs must remain empty" unless events.fetch("workflow_dispatch") == {}
 raise "Reusable workflow inputs must remain available" unless events.dig("workflow_call",
@@ -71,12 +71,12 @@ raise "Shared wrapper MCP configuration differs" unless JSON.parse(wrapper_confi
 raise "Shared wrapper must reject stale agents" unless wrapper.fetch("runs").fetch("steps").first.fetch("run") == guard
 raise "Graphify must precede Copilot" unless steps.index(setup) < steps.index(agent)
 raise "Graphify prompt missing" unless agent.fetch("with").fetch("prompt").include?("call graphify/query_graph")
-raise "Coding jobs must not have issue permissions" if job.fetch("permissions").key?("issues")
+raise "Coding history lookup must have read-only issue permissions" unless job.fetch("permissions").fetch("issues") == "read"
 raise "Coding token expiration check missing" unless steps.any? { |step|
   step.fetch("name", "") == "Validate Copilot token expiration"
 }
 raise "Review job must not have write access to code or pull requests" unless review_job.fetch("permissions") == {
-  "contents" => "read", "issues" => "write"
+  "contents" => "read", "issues" => "write", "pull-requests" => "read"
 }
 raise "Review task remains in coding matrix" if job.fetch("strategy").fetch("matrix").fetch("include").any? { |task|
   task.fetch("id") == "perspective-review"
@@ -137,10 +137,13 @@ raise "RTK auto-rewriting would invalidate native command approvals" if steps.an
     system("git", "init", "-q", workspace, exception: true)
     root = File.realpath(workspace)
     env = approvals.fetch("env").merge("HOME" => home, "GITHUB_WORKSPACE" => workspace,
-                                      "GITHUB_ENV" => "#{dir}/env")
+                                      "GITHUB_OUTPUT" => "#{dir}/output")
     output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", approvals.fetch("run"),
                                     chdir: workspace)
     raise "#{name}: command approval setup failed\n#{output}" unless status.success?
+    raise "#{name}: session output missing or invalid" unless File.read("#{dir}/output").match?(/\Asession_id=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\n\z/)
+    raise "#{name}: CLI must use session output" unless cli.dig("with", "session-id") == "${{ steps.approvals.outputs.session_id }}"
+    raise "#{name}: session must not use the global environment" if approvals.fetch("run").include?("GITHUB_ENV")
 
     permissions = JSON.parse(File.read("#{home}/.copilot/permissions-config.json"))
     expected = { "locations" => { root => {
@@ -157,7 +160,7 @@ end
 review_approvals = review_steps.find { |step| step["name"] == "Configure Copilot read-only approvals" }
 Dir.mktmpdir("review-approvals-test") do |dir|
   system("git", "init", "-q", dir, exception: true)
-  env = { "HOME" => "#{dir}/home with spaces", "GITHUB_WORKSPACE" => dir, "GITHUB_ENV" => "#{dir}/env" }
+  env = { "HOME" => "#{dir}/home with spaces", "GITHUB_WORKSPACE" => dir, "GITHUB_OUTPUT" => "#{dir}/output" }
   output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", review_approvals.fetch("run"), chdir: dir)
   raise "Read-only approvals failed\n#{output}" unless status.success?
 
@@ -174,7 +177,11 @@ verification = steps.find { |step| step["name"] == "Verify Copilot tool executio
     step["name"] == "Verify Copilot tool execution"
   }.fetch("run") == verification
 end
-report = "## Persona\nJunior Developer\n## Findings\nNo safe improvement found.\n## Recommendations\nNone.\n## Out of Scope\nOther areas.\n"
+[steps, review_steps, wrapper.fetch("runs").fetch("steps")].each do |session_steps|
+  verifier = session_steps.find { |step| step["name"] == "Verify Copilot tool execution" }
+  raise "Verifier must use session output" unless verifier.dig("env", "COPILOT_SESSION_ID") == "${{ steps.approvals.outputs.session_id }}"
+end
+report = "## Persona\nJunior Developer\n## Findings\nNo safe improvement found.\n## Recommendations\nNone.\n## Historical context\nThe original fix remains justified.\n## Out of Scope\nOther areas.\n"
 calls = [
   { type: "tool.execution_start", data: { toolCallId: "read", toolName: "view" } },
   { type: "tool.execution_complete", data: { toolCallId: "read", success: true } },
@@ -185,6 +192,14 @@ calls = [
   { type: "tool.execution_complete", data: { toolCallId: "graph", success: true } }
 ]
 final = { type: "assistant.message", data: { content: report } }
+history_reads = %w[index.json related-work.json files/0.json].flat_map do |path|
+  [
+    { type: "tool.execution_start", data: {
+      toolCallId: path, toolName: "view", arguments: { path: ".improvers-context/#{path}" }
+    } },
+    { type: "tool.execution_complete", data: { toolCallId: path, success: true } }
+  ]
+end
 {
   "verified no-change" => [calls + [final], true],
   "claimed Graphify use without execution" => [[final], false],
@@ -200,18 +215,124 @@ final = { type: "assistant.message", data: { content: report } }
   ], false],
   "missing final report" => [calls, false],
   "unfinished conversation" => [[final] + calls, false],
-  "missing trace" => [nil, false]
-}.each do |name, (events, success)|
+  "missing trace" => [nil, false],
+  "history read and reported" => [calls + history_reads + [final], true, true],
+  "claimed history without reads" => [calls + [final], false, true],
+  "history index without file context" => [calls + history_reads[0...-2] + [final], false, true],
+  "history omitted from report" => [calls + history_reads + [
+    { type: "assistant.message", data: { content: report.sub("## Historical context", "## Context") } }
+  ], false, true]
+}.each do |name, (events, success, history_required)|
   Dir.mktmpdir("copilot-session-test") do |dir|
     session = "#{dir}/.copilot/session-state/test-session"
     FileUtils.mkdir_p(session)
     File.write("#{session}/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n")) if events
     env = { "HOME" => dir, "COPILOT_SESSION_ID" => "test-session", "RUNNER_TEMP" => dir }
-    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", verification)
+    if history_required
+      FileUtils.mkdir_p("#{dir}/.improvers-context")
+      File.write("#{dir}/.improvers-context/index.json", JSON.generate(files: [{ context_file: "files/0.json" }]))
+      env["HISTORY_CONTEXT"] = ".improvers-context"
+    end
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", verification, chdir: dir)
     raise "#{name}: unexpected verification result\n#{output}" unless status.success? == success
     raise "Final report changed" if success && File.read("#{dir}/copilot-result.md") != "#{report}\n"
   end
   puts "PASS #{name}"
+end
+
+history_step = steps.find { |step| step["name"] == "Prepare history and related-work evidence" }
+raise "History must be prepared before Copilot" unless steps.index(history_step) < steps.index(agent)
+raise "History lookups must skip ineligible tasks" unless history_step.fetch("if") == "steps.evidence.outputs.run == 'true'"
+raise "Review history preparation differs" unless review_steps.find { |step|
+  step["name"] == history_step.fetch("name")
+}.fetch("run") == history_step.fetch("run")
+%w[history line-window github-failure budget].each do |scenario|
+  Dir.mktmpdir("improver-history-test") do |dir|
+    git = lambda do |*args|
+      output, status = Open3.capture2e("git", *args, chdir: dir)
+      raise "History fixture failed: #{output}" unless status.success?
+
+      output.strip
+    end
+    git.call("init", "-q")
+    git.call("config", "user.name", "Test")
+    git.call("config", "user.email", "test@example.invalid")
+    names = ["source with spaces.txt"] + (1..8).map { |i| "source-#{i}.txt" }
+    names.each { |name| File.write("#{dir}/#{name}", (1..220).map { |i| "Intentional behavior #{i}\n" }.join) }
+    git.call("add", ".")
+    git.call("commit", "-qm", "Fix #42: preserve the intentional exception")
+    original = git.call("rev-parse", "HEAD")
+    if scenario == "budget"
+      13.times do |i|
+        lines = File.readlines("#{dir}/#{names.first}")
+        lines[i] = "Previously fixed behavior #{i}\n"
+        File.write("#{dir}/#{names.first}", lines.join)
+        git.call("add", names.first)
+        git.call("commit", "-qm", "Explain fix #{i}")
+      end
+    end
+    evidence_names = names.dup
+    evidence_names[0] += ":210: uncovered behavior" if scenario == "line-window"
+    File.write("#{dir}/.improvers-evidence.txt", evidence_names.join("\n") + "\n")
+    FileUtils.mkdir_p("#{dir}/bin")
+    File.write("#{dir}/bin/gh", <<~'RUBY')
+      #!/usr/bin/env ruby
+      require "json"
+      abort "GitHub lookup unavailable" if ENV["FAIL_GH"] == "true"
+      File.open("#{ENV.fetch('RUNNER_TEMP')}/requests", "a") { |f| f.puts ARGV.join(" ") }
+      if ARGV.first == "api"
+        abort "History API must be read-only" unless ARGV[1, 2] == ["--method", "GET"]
+        record = { number: 42, title: "Keep intentional behavior", state: "closed",
+                   body: "Original rationale", html_url: "https://github.com/acme/demo/issues/42" }
+        case ARGV.last
+        when %r{/commits/[0-9a-f]{40}/pulls\?per_page=2$}
+          puts JSON.generate([record.merge(number: 11, body: "Fixes #42", merged_at: "2026-01-01",
+                                           html_url: "https://github.com/acme/demo/pull/11")])
+        when %r{/issues/42$}
+          puts JSON.generate(record)
+        else
+          abort "Unexpected history API request"
+        end
+      elsif ARGV[1] == "list"
+        abort "History must include closed work" unless ARGV.include?("all")
+        puts "[]"
+      else
+        abort "Unexpected GitHub command"
+      end
+    RUBY
+    FileUtils.chmod(0755, "#{dir}/bin/gh")
+    env = { "PATH" => "#{dir}/bin:#{ENV.fetch('PATH')}", "GH_REPO" => "acme/demo",
+            "RUNNER_TEMP" => dir, "FAIL_GH" => (scenario == "github-failure").to_s }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", history_step.fetch("run"), chdir: dir)
+    if scenario == "github-failure"
+      raise "GitHub history failures must not silently become empty context" if status.success? || !output.include?("GitHub lookup unavailable")
+      next
+    end
+    raise "History preparation failed: #{output}" unless status.success?
+
+    index = JSON.parse(File.read("#{dir}/.improvers-context/index.json"))
+    raise "History file budget exceeded" unless index.fetch("files").length == 8
+    entry = index.fetch("files").find { |file| file.fetch("path") == names.first }
+    context = JSON.parse(File.read("#{dir}/.improvers-context/#{entry.fetch('context_file')}"))
+    expected_lines = scenario == "line-window" ? [170, 220] : [1, 200]
+    raise "Blame scope missing or unbounded" unless context.fetch("blame_lines") == expected_lines
+    raise "Blame origins missing" unless [context.fetch("blame").first.fetch("start"),
+                                         context.fetch("blame").last.fetch("end")] == expected_lines
+    if scenario != "budget"
+      commit = context.fetch("history").find { |record| record.fetch("sha") == original }
+      raise "Original rationale missing" unless commit && commit.fetch("message").include?("preserve the intentional exception")
+      raise "Truncated patches must be explicit" unless commit.fetch("patch_truncated")
+      raise "Merged fix was lost" unless commit.fetch("pull_requests").first.fetch("merged_at") == "2026-01-01"
+    else
+      raise "Incomplete history must be explicit" if context.fetch("missing_commits").empty?
+    end
+    related = JSON.parse(File.read("#{dir}/.improvers-context/related-work.json"))
+    raise "Linked closed issue missing" unless related.fetch("referenced").first.fetch("state") == "closed"
+    requests = File.readlines("#{dir}/requests")
+    raise "Commit lookup budget exceeded" if requests.count { |line| line.include?("/commits/") } > 12
+    raise "Generated history escaped Git exclusion" unless git.call("status", "--porcelain", "--untracked-files=all", "--", ".improvers-context").empty?
+  end
+  puts "PASS CI history #{scenario}"
 end
 
 pr_step = steps.find { |step| step["name"] == "Publish improvement pull request" }
@@ -259,6 +380,10 @@ raise "Publishing must follow session verification" unless steps.index(pr_step) 
     FileUtils.mkdir_p("#{workspace}/graphify-out")
     File.write("#{workspace}/graphify-out/graph.json", "{}")
     File.write("#{workspace}/.improvers-evidence.txt", "generated evidence\n")
+    FileUtils.mkdir_p("#{workspace}/.improvers-context")
+    File.write("#{workspace}/.improvers-context/index.json", "{}")
+    FileUtils.mkdir_p("#{workspace}/.improvers-context/memory")
+    File.write("#{workspace}/.improvers-context/memory/context.md", "Prior Engram learning\n")
     File.write("#{workspace}/coverage.out", "generated coverage\n")
     if scenario.start_with?("workflow-")
       FileUtils.mkdir_p("#{workspace}/.github/workflows")
@@ -284,7 +409,7 @@ raise "Publishing must follow session verification" unless steps.index(pr_step) 
       raise "Pull request not created" unless calls.include?("pr create")
       raise "Bot identity missing" unless git.call("log", "-1", "--format=%ae") == "41898282+github-actions[bot]@users.noreply.github.com"
       raise "Commit trailer missing" unless git.call("log", "-1", "--format=%B").include?("Co-authored-by: Copilot")
-      raise "Generated files committed" if git.call("ls-tree", "-r", "--name-only", "HEAD").match?(/graphify-out|improvers-evidence|coverage\.out/)
+      raise "Generated files committed" if git.call("ls-tree", "-r", "--name-only", "HEAD").match?(/graphify-out|improvers-evidence|improvers-context|coverage\.out/)
       if scenario == "change"
         tree = git.call("ls-tree", "-r", "--name-only", "HEAD")
         raise "New file or deletion was lost" unless tree.include?("new [test].txt") && !tree.include?("obsolete.txt")
@@ -299,7 +424,7 @@ end
 
 metrics = steps.find { |step| step["name"] == "Collect Copilot usage metrics" }.fetch("run")
 review_metrics = review_steps.find { |step| step["name"] == "Record review metrics" }.fetch("run")
-raise "Coding and review usage collection must match" unless metrics.sub('"metrics-${{ matrix.id }}.md"', "metrics-perspective-review.md") == review_metrics
+raise "Coding and review usage collection must match" unless metrics == review_metrics
 usage = {
   totalNanoAiu: 895097000, aiCreditsStatus: "complete", totalApiDurationMs: 115474,
   modelMetrics: {
@@ -329,6 +454,7 @@ usage_tools = [
     env = {
       "HOME" => dir, "COPILOT_SESSION_ID" => "test", "GITHUB_STEP_SUMMARY" => "#{dir}/summary",
       "METRICS_NAME" => "Test task", "MODEL" => "mai-code-2-flash", "AGENT_RAN" => ran.to_s,
+      "METRICS_FILE" => "metrics-perspective-review.md",
       "CLI_OUTCOME" => "success", "VERIFY_OUTCOME" => "failure"
     }
     output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", review_metrics, chdir: dir)
@@ -537,3 +663,188 @@ check_case(script, "custom coverage failure", task: "improve-code-coverage", env
                                               eligible: false, success: false)
 check_case(script, "missing generated report fails job", task: "improve-code-coverage",
                                                          env: { "COVERAGE_COMMAND" => "true" }, eligible: false, success: false)
+
+memory_steps = workflow.fetch("jobs").fetch("prepare-memory").fetch("steps")
+restore_memory = memory_steps.find { |step| step["name"] == "Restore latest trusted memory" }.fetch("run")
+%w[empty expired trusted untrusted corrupt download-failure api-failure].each do |scenario|
+  Dir.mktmpdir("engram-restore-test") do |dir|
+    current = { id: 100, workflow_id: 7 }
+    trusted = {
+      id: 90, workflow_id: 7, head_branch: "main", head_repository: { full_name: "test/repo" },
+      event: "schedule", status: "completed"
+    }
+    artifact = { id: 1, expired: scenario == "expired", workflow_run: { id: 90 } }
+    artifacts = scenario == "empty" ? [] : [artifact]
+    responses = {
+      "repos/test/repo/actions/runs/100" => current,
+      "repos/test/repo/actions/runs/90" => trusted,
+      "repos/test/repo/actions/artifacts?name=improvers-engram-memory&per_page=100" => { artifacts: artifacts }
+    }
+    if %w[trusted untrusted].include?(scenario)
+      # Newer snapshots from a different branch, workflow, fork or event must never be restored.
+      [
+        { head_branch: "feature" }, { workflow_id: 8 },
+        { head_repository: { full_name: "other/repo" } }, { event: "pull_request" },
+        { status: "in_progress" }
+      ].each_with_index do |changes, index|
+        id = 91 + index
+        artifacts.unshift({ id: index + 2, expired: false, workflow_run: { id: id } })
+        responses["repos/test/repo/actions/runs/#{id}"] = trusted.merge(changes).merge(id: id)
+      end
+      artifacts.delete(artifact) if scenario == "untrusted"
+    end
+    File.write("#{dir}/gh", <<~'RUBY')
+      #!/usr/bin/env ruby
+      require "json"
+      exit 1 if ENV["SCENARIO"] == "api-failure"
+      if ARGV[0] == "api"
+        puts JSON.generate(JSON.parse(ENV.fetch("RESPONSES")).fetch(ARGV[1]))
+      else
+        abort "Untrusted snapshot selected" unless ARGV[0..2] == ["run", "download", "90"]
+        exit 1 if ENV["SCENARIO"] == "download-failure"
+        File.write(File.join(ARGV.last, "memory.json"), '{"observations":[]}') unless ENV["SCENARIO"] == "corrupt"
+      end
+    RUBY
+    FileUtils.chmod(0755, "#{dir}/gh")
+    env = {
+      "PATH" => "#{dir}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "GH_REPO" => "test/repo",
+      "GITHUB_RUN_ID" => "100", "DEFAULT_BRANCH" => "main", "RESPONSES" => JSON.generate(responses),
+      "SCENARIO" => scenario
+    }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", restore_memory)
+    raise "#{scenario}: unexpected restore result\n#{output}" unless status.success? == !%w[corrupt download-failure api-failure].include?(scenario)
+    if %w[empty expired untrusted].include?(scenario)
+      raise "#{scenario}: missing fresh-memory notice" unless output.include?("::notice::No retained trusted")
+    elsif scenario == "trusted"
+      raise "Trusted snapshot not restored" unless File.exist?("#{dir}/engram-memory/memory.json")
+    end
+  end
+  puts "PASS Engram restore #{scenario}"
+end
+
+proposal_step = steps.find { |step| step["name"] == "Prepare Engram memory proposal" }
+raise "Review must use the same memory capture contract" unless review_steps.find { |step|
+  step["name"] == "Prepare Engram memory proposal"
+}.fetch("run") == proposal_step.fetch("run")
+{
+  "learning" => ["A validated learning.", true, true],
+  "no learning" => ["None.", true, true],
+  "oversized" => ["x" * 2001, true, false],
+  "empty" => ["", true, false],
+  "unread memory" => ["A learning.", false, false],
+  "missing heading" => [nil, true, false]
+}.each do |name, (learning, memory_read, success)|
+  Dir.mktmpdir("engram-proposal-test") do |dir|
+    FileUtils.mkdir_p("#{dir}/.copilot/session-state/test")
+    events = memory_read ? [{ type: "tool.execution_start", data: {
+      toolName: "view", arguments: { path: ".improvers-context/memory/context.md" }
+    } }] : []
+    File.write("#{dir}/.copilot/session-state/test/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n"))
+    text = "## Findings\nSomething.\n"
+    text += "## Learnings and decisions\n#{learning}\n\n## Out of Scope\nOther code.\n" unless learning.nil?
+    File.write("#{dir}/copilot-result.md", text)
+    env = { "HOME" => dir, "RUNNER_TEMP" => dir, "COPILOT_SESSION_ID" => "test", "MEMORY_TASK" => "reduce-tech-debt" }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", proposal_step.fetch("run"), chdir: dir)
+    raise "#{name}: unexpected memory proposal result\n#{output}" unless status.success? == success
+    raise "#{name}: learning changed" if success && File.read("#{dir}/engram-proposals/reduce-tech-debt.txt") != learning
+  end
+  puts "PASS Engram proposal #{name}"
+end
+
+summary_steps = workflow.fetch("jobs").fetch("summarize").fetch("steps")
+save_memory = summary_steps.find { |step| step["id"] == "memory" }.fetch("run")
+%w[cumulative no-proposals invalid import-failure].each do |scenario|
+  Dir.mktmpdir("engram-save-test") do |dir|
+    FileUtils.mkdir_p(["#{dir}/engram-memory", "#{dir}/engram-proposals", "#{dir}/engram-bin"])
+    snapshot = "#{dir}/engram-memory/memory.json"
+    File.write(snapshot, JSON.generate(observations: [{ content: "Previous learning" }]))
+    if scenario != "no-proposals"
+      File.write("#{dir}/engram-proposals/reduce-tech-debt.txt", scenario == "invalid" ? "x" * 2001 : "New learning")
+      File.write("#{dir}/engram-proposals/perspective-review.txt", "Review learning")
+      File.write("#{dir}/engram-proposals/improve-code-coverage.txt", "None.")
+    end
+    File.write("#{dir}/engram-bin/engram", <<~'RUBY')
+      #!/usr/bin/env ruby
+      require "json"
+      store = File.join(ENV.fetch("RUNNER_TEMP"), "store.json")
+      case ARGV[0]
+      when "import"
+        exit 1 if ENV["SCENARIO"] == "import-failure"
+        File.write(store, File.read(ARGV[1]))
+      when "save"
+        abort "Missing project or type" unless ARGV[1..5] == ["--project", "improvers-test-repo", "--type", "learning", "--"]
+        data = JSON.parse(File.read(store))
+        data.fetch("observations") << { content: ARGV.last }
+        File.write(store, JSON.generate(data))
+      when "export"
+        File.write(ARGV[1], File.read(store))
+      else
+        abort "Unexpected Engram command"
+      end
+    RUBY
+    FileUtils.chmod(0755, "#{dir}/engram-bin/engram")
+    env = {
+      "RUNNER_TEMP" => dir, "SCENARIO" => scenario, "GITHUB_REPOSITORY" => "test/repo",
+      "GITHUB_SERVER_URL" => "https://github.com", "GITHUB_RUN_ID" => "100", "GITHUB_SHA" => "abc123"
+    }
+    output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", save_memory)
+    success = %w[cumulative no-proposals].include?(scenario)
+    raise "#{scenario}: unexpected memory save result\n#{output}" unless status.success? == success
+    saved = JSON.parse(File.read(snapshot)).fetch("observations")
+    raise "Previous memory was lost" unless saved.first.fetch("content") == "Previous learning"
+    if scenario == "cumulative"
+      raise "Parallel job learnings were lost or empty learning saved" unless saved.length == 3
+      %w[abc123 https://github.com/test/repo/actions/runs/100 untrusted].each do |source|
+        raise "Memory provenance missing: #{source}" unless saved.last.fetch("content").downcase.include?(source.downcase)
+      end
+    end
+  end
+  puts "PASS Engram save #{scenario}"
+end
+
+prepare_context = memory_steps.find { |step| step["name"] == "Prepare read-only memory context" }.fetch("run")
+Dir.mktmpdir("engram-context-test") do |dir|
+  FileUtils.mkdir_p(["#{dir}/engram-bin", "#{dir}/engram-memory"])
+  File.write("#{dir}/engram-bin/engram", <<~'RUBY')
+    #!/usr/bin/env ruby
+    case ARGV[0]
+    when "export" then File.write(ARGV[1], "{}")
+    when "context" then puts "x" * 13000
+    else abort "Unexpected command"
+    end
+  RUBY
+  FileUtils.chmod(0755, "#{dir}/engram-bin/engram")
+  output, status = Open3.capture2e({ "RUNNER_TEMP" => dir }, "bash", "-e", "-o", "pipefail", "-c", prepare_context)
+  raise "Bounded context generation failed\n#{output}" unless status.success?
+  context = File.read("#{dir}/engram-memory/context.md")
+  raise "Memory context must be bounded and mark truncation" unless context.length == 12000 && context.end_with?("[Memory context truncated]\n")
+end
+puts "PASS bounded Engram context"
+
+if ENV["ENGRAM_TEST_BINARY"]
+  Dir.mktmpdir("engram-lifecycle-test") do |dir|
+    FileUtils.mkdir_p(["#{dir}/engram-bin", "#{dir}/engram-memory", "#{dir}/engram-proposals"])
+    FileUtils.cp(ENV.fetch("ENGRAM_TEST_BINARY"), "#{dir}/engram-bin/engram")
+    env = {
+      "RUNNER_TEMP" => dir, "GITHUB_REPOSITORY" => "test/repo",
+      "GITHUB_SERVER_URL" => "https://github.com", "GITHUB_SHA" => "abc123"
+    }
+    2.times do |round|
+      env["GITHUB_RUN_ID"] = (100 + round).to_s
+      env["ENGRAM_DATA_DIR"] = "#{dir}/prepare-#{round}"
+      output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", prepare_context, chdir: dir)
+      raise "Actual Engram prepare failed\n#{output}" unless status.success?
+      context = File.read("#{dir}/engram-memory/context.md")
+      raise "Previous run learning is not visible" if round == 1 && !context.include?("Learning from run 0")
+
+      File.write("#{dir}/engram-proposals/reduce-tech-debt.txt", "Learning from run #{round}: preserve the constraint.")
+      env["ENGRAM_DATA_DIR"] = "#{dir}/save-#{round}"
+      output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", save_memory, chdir: dir)
+      raise "Actual Engram save failed\n#{output}" unless status.success?
+      data = JSON.parse(File.read("#{dir}/engram-memory/memory.json"))
+      raise "Cumulative memory was lost" unless data.fetch("observations").length == round + 1
+      raise "Raw prompts must not be captured" unless (data["prompts"] || []).empty?
+    end
+  end
+  puts "PASS actual Engram two-run import/context/save/export lifecycle"
+end

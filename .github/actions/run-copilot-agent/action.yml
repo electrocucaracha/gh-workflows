@@ -42,6 +42,7 @@ runs:
           fi
         done
     - name: Configure Copilot command approvals
+      id: approvals
       shell: bash
       env:
         ALLOWED_COMMANDS: '["git diff", "gh issue list", "gh issue create", "gh issue edit", "gh issue comment", "gh label create", "jq", "find", "grep", "cat", "awk", "sed", "head", "tail"]'
@@ -58,7 +59,7 @@ runs:
           ]}}}' \
           > "$HOME/.copilot/permissions-config.json"
         session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-        echo "COPILOT_SESSION_ID=$session_id" >> "$GITHUB_ENV"
+        echo "session_id=$session_id" >> "$GITHUB_OUTPUT"
     - name: Run Copilot CLI agent
       id: copilot
       uses: austenstone/copilot-cli@5a9fbe56fd6cdb5e50d329fd87c751748cf5182f # v4.0
@@ -71,7 +72,7 @@ runs:
         repo-token: ${{ inputs.github-token }}
         copilot-version: "1.0.114"
         model: mai-code-2-flash
-        session-id: ${{ env.COPILOT_SESSION_ID }}
+        session-id: ${{ steps.approvals.outputs.session_id }}
         autopilot: false
         disable-builtin-mcps: true
         allow-all-tools: false
@@ -101,6 +102,8 @@ runs:
         fail-on-error: true
     - name: Verify Copilot tool execution
       shell: bash
+      env:
+        COPILOT_SESSION_ID: ${{ steps.approvals.outputs.session_id }}
       run: |
         set -euo pipefail
         jq -ers '
@@ -120,3 +123,19 @@ runs:
             and (.data.content | type == "string" and length > 0)
           then .data.content else error("Copilot did not produce a final report") end
         ' "$HOME/.copilot/session-state/$COPILOT_SESSION_ID/events.jsonl" > "$RUNNER_TEMP/copilot-result.md"
+        if [ -n "${HISTORY_CONTEXT:-}" ]; then
+          jq -es --arg root "$HISTORY_CONTEXT" --arg workspace "$(pwd -P)" \
+            --slurpfile context "$HISTORY_CONTEXT/index.json" '
+            . as $events |
+            def read($path):
+              any($events[]; .type == "tool.execution_start" and .data.toolName == "view" and
+                (.data.arguments.path == $path or .data.arguments.path == ($workspace + "/" + $path)));
+            if read($root + "/index.json") and read($root + "/related-work.json") and
+              (($context[0].files | length) == 0 or any($context[0].files[]; read($root + "/" + .context_file)))
+            then true else error("Copilot must read the prepared history and related-work evidence") end
+          ' "$HOME/.copilot/session-state/$COPILOT_SESSION_ID/events.jsonl" > /dev/null
+          grep -Fx '## Historical context' "$RUNNER_TEMP/copilot-result.md" > /dev/null || {
+            echo "::error::Copilot final report is missing its Historical context section."
+            exit 1
+          }
+        fi

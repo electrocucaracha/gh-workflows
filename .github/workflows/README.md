@@ -66,21 +66,22 @@ Grant the following `GITHUB_TOKEN` permissions on the caller job containing `use
 These are the permissions requested by the current workflow definitions,
 including permissions needed only on failure or by one matrix entry.
 
-| Workflow                         | Required job permissions                                   | Purpose                                                                                                                                                 |
-| :------------------------------- | :--------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [linter.yml](./linter.yml)       | `contents: read`, `issues: write`                          | Checks out source and files or comments on a log-only issue after Super-Linter fails; fork pull requests skip reporting.                                |
-| [metrics.yml](./metrics.yml)     | `contents: read`                                           | Checks out source for line counting. This is an event-driven workflow, not a reusable workflow; it has no `workflow_call` entry point.                  |
-| [improvers.yml](./improvers.yml) | `contents: write`, `pull-requests: write`, `issues: write` | Coding and review run in separate jobs; the review job is restricted to `contents: read` and `issues: write`.                                           |
-| [update.yml](./update.yml)       | `contents: write`, `pull-requests: write`                  | Declares these job permissions for branch and pull request updates; its checkout and pull request action authenticate with `WORKFLOW_TOKEN` separately. |
-| [release.yml](./release.yml)     | `contents: write`, `pull-requests: write`                  | Opens a changelog PR; a separate reviewed run publishes its tag and GitHub release.                                                                     |
+| Workflow                         | Required job permissions                                                    | Purpose                                                                                                                                                       |
+| :------------------------------- | :-------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [linter.yml](./linter.yml)       | `contents: read`, `issues: write`                                           | Checks out source and files or comments on a log-only issue after Super-Linter fails; fork pull requests skip reporting.                                      |
+| [metrics.yml](./metrics.yml)     | `contents: read`                                                            | Checks out source for line counting. This is an event-driven workflow, not a reusable workflow; it has no `workflow_call` entry point.                        |
+| [improvers.yml](./improvers.yml) | `actions: read`, `contents: write`, `pull-requests: write`, `issues: write` | Memory preparation reads previous artifacts. Coding and review run in separate jobs; review has `contents: read`, `pull-requests: read`, and `issues: write`. |
+| [update.yml](./update.yml)       | `contents: write`, `pull-requests: write`                                   | Declares these job permissions for branch and pull request updates; its checkout and pull request action authenticate with `WORKFLOW_TOKEN` separately.       |
+| [release.yml](./release.yml)     | `contents: write`, `pull-requests: write`                                   | Opens a changelog PR; a separate reviewed run publishes its tag and GitHub release.                                                                           |
 
 For example,
-an improvers caller must grant all three permissions:
+an improvers caller must grant all four permissions:
 
 ```yaml
 jobs:
   improvers:
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       issues: write

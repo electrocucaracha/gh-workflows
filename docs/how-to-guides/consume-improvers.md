@@ -27,6 +27,7 @@ permissions: read-all
 jobs:
   improvers:
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       issues: write
@@ -34,10 +35,11 @@ jobs:
     secrets: inherit
 ```
 
-The called job needs `contents: write` to push branches,
+The called workflow needs `actions: read` to restore Engram memory artifacts from previous runs,
+`contents: write` to push branches,
 `pull-requests: write` to open pull requests,
 and `issues: write` to create or update the perspective review issue and its label.
-All three must be granted on the calling job.
+All four must be granted on the calling job.
 Its `permissions` block sets omitted permissions to `none`,
 even with workflow-level `permissions: read-all`.
 The `secrets: inherit` setting makes the caller's `COPILOT_TOKEN` available to the reusable workflow.
@@ -90,6 +92,42 @@ commit,
 and pull request without asking Copilot to approve Git publication commands.
 Agents must use the requested Make targets for testing,
 not unapproved direct Python or other language commands.
+
+### Avoid repeating or reverting previous fixes
+
+CI prepares bounded Git log,
+blame,
+commit patch,
+and related issue/PR snapshots before starting an eligible agent.
+Reviewers keep their existing shell-free tool permissions;
+they inspect the generated `.improvers-context/` files through local read/search tools.
+History lookups need no new secret;
+artifact-backed memory additionally requires the `actions: read` grant shown above.
+
+Agents must check the original rationale before changing or reporting covered code,
+preserve intentional exceptions,
+and avoid duplicating pending or resolved work.
+They must justify a regression against current source rather than assume that a closed issue proves it is fixed.
+When the bounded snapshot does not contain enough context,
+they omit the proposal and explain the limitation.
+Reports include a `Historical context` section with supporting commit and issue/PR references.
+See the [history snapshot limits](../references/improvers-workflow.md#historical-context-and-related-work).
+
+### Retain learnings between monthly runs
+
+The workflow automatically restores Engram memory from the newest retained,
+trusted default-branch snapshot and saves a new cumulative artifact after the agents finish.
+Memory is not committed to your codebase.
+All three coding tasks and the perspective reviewer read a bounded memory excerpt and return concise learnings for CI to store.
+No agent-facing Engram MCP setup is needed.
+
+Allow ninety-day artifact retention in your repository settings.
+If the artifact expires or is deleted,
+the next run logs a notice and starts fresh.
+Other restore failures remain errors.
+Only default-branch runs publish shared memory;
+proposed changes remain explicitly unapproved observations until validated against current code.
+See the [memory lifecycle and trust rules](../references/improvers-workflow.md#artifact-backed-engram-memory).
 
 ## Change the schedule
 
