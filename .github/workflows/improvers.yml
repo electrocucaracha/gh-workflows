@@ -35,7 +35,6 @@ on:
         description: Optional repository token with Contents, Pull requests, and Workflows write access to enable workflow-file improvements
         required: false
 permissions:
-  actions: read
   contents: read
 concurrency:
   group: code-quality-verifiers-${{ github.ref }}
