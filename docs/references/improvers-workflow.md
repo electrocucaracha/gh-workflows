@@ -108,7 +108,9 @@ Eligible coding jobs:
    AI credits,
    API duration,
    tool failures,
-   and permission denials from the session events even when the job fails.
+   permission denials,
+   the Graphify graph size (nodes, edges, and communities),
+   and per-tool Graphify calls, failures, and result size from the session events even when the job fails.
 1. Uploads metrics,
    process logs,
    and the session's `events.jsonl` tool-call trace with distinct names per matrix entry.

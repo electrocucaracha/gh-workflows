@@ -448,13 +448,18 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME/.copilot"
           workspace="$(git rev-parse --show-toplevel)"
-          jq -n --arg workspace "$workspace" --argjson commands "$ALLOWED_COMMANDS" \
-            '{locations: {($workspace): {tool_approvals: [
-              {kind: "commands", commandIdentifiers: $commands},
-              {kind: "read"}, {kind: "write"},
-              (["query_graph", "get_node", "get_neighbors", "shortest_path"][] |
-                {kind: "mcp", serverName: "graphify", toolName: .})
-            ]}}}' \
+          workspace_parent="$(dirname "$workspace")"
+          jq -n --arg workspace "$workspace" --arg workspace_parent "$workspace_parent" \
+            --argjson commands "$ALLOWED_COMMANDS" \
+            '{locations: {
+              ($workspace_parent): {tool_approvals: [{kind: "read"}]},
+              ($workspace): {tool_approvals: [
+                {kind: "commands", commandIdentifiers: $commands},
+                {kind: "read"}, {kind: "write"},
+                (["query_graph", "get_node", "get_neighbors", "shortest_path"][] |
+                  {kind: "mcp", serverName: "graphify", toolName: .})
+              ]}
+            }}' \
             > "$HOME/.copilot/permissions-config.json"
           session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
           echo "session_id=$session_id" >> "$GITHUB_OUTPUT"
@@ -596,7 +601,7 @@ jobs:
                      (memory_path, str(Path.cwd() / memory_path)) for event in events):
               raise ValueError("Copilot must read the prepared Engram memory context")
           report = (Path(os.environ["RUNNER_TEMP"]) / "copilot-result.md").read_text(encoding="utf-8")
-          sections = re.findall(r"^## Learnings and decisions\n(.*?)(?=^## |\Z)", report, re.M | re.S)
+          sections = re.findall(r"^## Learnings and decisions\n(.*?)(?=^## |\Z)", report, re.M | re.S | re.I)
           if len(sections) != 1 or not 0 < len(sections[0].strip()) <= 2000:
               raise ValueError("Report needs one nonempty Learnings and decisions section of at most 2000 characters")
           root = Path(os.environ["RUNNER_TEMP"]) / "engram-proposals"
@@ -697,6 +702,28 @@ jobs:
                 "| Tool calls completed | \($results | length) |",
                 "| Tool calls failed | \([$results[] | select(.success != true or (.shellExecution.exitCode // 0) != 0)] | length) |",
                 "| Permission denials | \($denials | length) |",
+                ""
+              ' "$trace"
+              echo "### Graphify"
+              echo
+              if [ -s graphify-out/graph.json ]; then
+                jq -r '
+                  "Graph: \(.nodes | length) nodes, \(.links // .edges // [] | length) edges, \([.nodes[].community // empty] | unique | length) communities."
+                ' graphify-out/graph.json
+              else
+                echo "Graph unavailable."
+              fi
+              echo
+              jq -rs '
+                [.[] | select(.type == "tool.execution_complete") | .data] as $results |
+                [.[] | select(.type == "tool.execution_start" and .data.mcpServerName == "graphify") | .data] as $calls |
+                "| Tool | Calls | Failed | Result characters |",
+                "| --- | ---: | ---: | ---: |",
+                ([$calls | group_by(.mcpToolName)[] |
+                  (map(.toolCallId)) as $ids |
+                  [$results[] | select(.toolCallId as $id | $ids | index($id))] as $done |
+                  "| \(.[0].mcpToolName) | \(length) | \(length - ([$done[] | select(.success == true)] | length)) | \([$done[] | (.result.content // "" | tostring | length)] | add // 0) |"
+                ] | if length == 0 then ["| none | 0 | 0 | 0 |"] else . end)[],
                 ""
               ' "$trace"
             fi
@@ -806,12 +833,16 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME/.copilot"
           workspace="$(git rev-parse --show-toplevel)"
-          jq -n --arg workspace "$workspace" \
-            '{locations: {($workspace): {tool_approvals: [
-              {kind: "read"},
-              (["query_graph", "get_node", "get_neighbors", "shortest_path"][] |
-                {kind: "mcp", serverName: "graphify", toolName: .})
-            ]}}}' > "$HOME/.copilot/permissions-config.json"
+          workspace_parent="$(dirname "$workspace")"
+          jq -n --arg workspace "$workspace" --arg workspace_parent "$workspace_parent" \
+            '{locations: {
+              ($workspace_parent): {tool_approvals: [{kind: "read"}]},
+              ($workspace): {tool_approvals: [
+                {kind: "read"},
+                (["query_graph", "get_node", "get_neighbors", "shortest_path"][] |
+                  {kind: "mcp", serverName: "graphify", toolName: .})
+              ]}
+            }}' > "$HOME/.copilot/permissions-config.json"
           session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
           echo "session_id=$session_id" >> "$GITHUB_OUTPUT"
       - name: Run read-only Copilot review
@@ -961,6 +992,22 @@ jobs:
           echo "# Maintenance Improvement Metrics" >> "$GITHUB_STEP_SUMMARY"
           echo >> "$GITHUB_STEP_SUMMARY"
           if find metrics -type f -name '*.md' | grep -q .; then
+            find metrics -type f -name '*.md' -exec cat {} + | awk -F'|' '
+              /^AI credits: [0-9.]+/ { split($0, a, " "); credits += a[3] }
+              /^CLI outcome: / { tasks++; if ($0 ~ /CLI outcome: `success`/) ok++ }
+              /^\| Tool calls completed \|/ { done += $3 }
+              /^\| Tool calls failed \|/ { failed += $3 }
+              /^\| Permission denials \|/ { denied += $3 }
+              /^\| query_graph|^\| get_node|^\| get_neighbors|^\| shortest_path/ { graph += $3 }
+              /^\| [^|]+ \| [0-9]+ \| [0-9]+ \| [0-9]+ \| [0-9]+ \| [0-9]+ \|$/ && $3 + 0 == $3 && NF == 8 { calls += $3; input += $4; cached += $5; output += $6; reasoning += $7 }
+              END {
+                print "## Totals\n"
+                print "| Metric | Total |\n| --- | ---: |"
+                printf "| Tasks with a Copilot run | %d (%d succeeded) |\n", tasks, ok
+                printf "| AI credits | %.4f |\n| API calls | %d |\n", credits, calls
+                printf "| Input tokens | %d (cached %d) |\n| Output tokens | %d |\n| Reasoning tokens | %d |\n", input, cached, output, reasoning
+                printf "| Tool calls completed / failed | %d / %d |\n| Permission denials | %d |\n| Graphify tool calls | %d |\n\n", done, failed, denied, graph
+              }' >> "$GITHUB_STEP_SUMMARY"
             find metrics -type f -name '*.md' -print | sort | while read -r metrics_file; do
               cat "$metrics_file" >> "$GITHUB_STEP_SUMMARY"
               echo >> "$GITHUB_STEP_SUMMARY"
@@ -1019,6 +1066,18 @@ jobs:
               ], check=True)
           subprocess.run([engram, "export", str(snapshot), "--all"], check=True)
           PY
+      - name: Show Engram metrics
+        if: steps.memory.outcome == 'success'
+        env:
+          ENGRAM_DATA_DIR: ${{ runner.temp }}/engram-data
+        run: |
+          {
+            echo "### Engram memory"
+            echo
+            echo '```'
+            "$RUNNER_TEMP/engram-bin/engram" stats
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Persist Engram memory for future runs
         if: steps.memory.outcome == 'success'
         uses: *upload-copilot-artifact

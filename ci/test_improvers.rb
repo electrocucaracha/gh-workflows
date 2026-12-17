@@ -158,14 +158,18 @@ raise "RTK auto-rewriting would invalidate native command approvals" if steps.an
     raise "#{name}: session must not use the global environment" if approvals.fetch("run").include?("GITHUB_ENV")
 
     permissions = JSON.parse(File.read("#{home}/.copilot/permissions-config.json"))
-    expected = { "locations" => { root => {
-      "tool_approvals" => [
-        { "kind" => "commands", "commandIdentifiers" => commands }, { "kind" => "read" }, { "kind" => "write" }
-      ] + %w[query_graph get_node get_neighbors shortest_path].map { |tool|
-        { "kind" => "mcp", "serverName" => "graphify", "toolName" => tool }
+    locations = {
+      root => {
+        "tool_approvals" => [
+          { "kind" => "commands", "commandIdentifiers" => commands }, { "kind" => "read" }, { "kind" => "write" }
+        ] + %w[query_graph get_node get_neighbors shortest_path].map { |tool|
+          { "kind" => "mcp", "serverName" => "graphify", "toolName" => tool }
+        }
       }
-    } } }
-    raise "#{name}: command approvals changed or escaped workspace scope" unless permissions == expected
+    }
+    locations[File.dirname(root)] = { "tool_approvals" => [{ "kind" => "read" }] } if name == "Coding workflow"
+    expected = { "locations" => locations }
+    raise "#{name}: command approvals changed or escaped runner read scope" unless permissions == expected
   end
   puts "PASS #{name} workspace-scoped command approvals"
 end
@@ -176,11 +180,15 @@ Dir.mktmpdir("review-approvals-test") do |dir|
   output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", review_approvals.fetch("run"), chdir: dir)
   raise "Read-only approvals failed\n#{output}" unless status.success?
 
-  approvals = JSON.parse(File.read("#{env.fetch('HOME')}/.copilot/permissions-config.json")).dig("locations", File.realpath(dir), "tool_approvals")
+  locations = JSON.parse(File.read("#{env.fetch('HOME')}/.copilot/permissions-config.json")).fetch("locations")
+  root = File.realpath(dir)
+  approvals = locations.dig(root, "tool_approvals")
+  parent_approvals = locations.dig(File.dirname(root), "tool_approvals")
   expected = [{ "kind" => "read" }] + %w[query_graph get_node get_neighbors shortest_path].map { |tool|
     { "kind" => "mcp", "serverName" => "graphify", "toolName" => tool }
   }
-  raise "Reviewer permissions must approve reads and navigation only" unless approvals == expected
+  raise "Reviewer permissions must approve reads and navigation only" unless approvals == expected &&
+                                                                            parent_approvals == [{ "kind" => "read" }]
 end
 
 verification = steps.find { |step| step["name"] == "Verify Copilot tool execution" }.fetch("run")
@@ -448,6 +456,10 @@ usage = {
 }
 usage_event = { type: "session.shutdown", data: usage.merge(accountingSnapshot: usage) }
 usage_tools = [
+  { type: "tool.execution_start", data: { toolCallId: "g1", mcpServerName: "graphify", mcpToolName: "query_graph" } },
+  { type: "tool.execution_complete", data: { toolCallId: "g1", success: true, result: { content: "x" * 120 } } },
+  { type: "tool.execution_start", data: { toolCallId: "g2", mcpServerName: "graphify", mcpToolName: "query_graph" } },
+  { type: "tool.execution_complete", data: { toolCallId: "g2", success: false, result: { content: "No match" } } },
   { type: "tool.execution_complete", data: { success: true, shellExecution: { exitCode: 0 } } },
   { type: "tool.execution_complete", data: { success: false } },
   { type: "permission.completed", data: { result: { kind: "denied-no-approval-rule-and-could-not-request-from-user" } } }
@@ -463,6 +475,10 @@ usage_tools = [
   Dir.mktmpdir("improvers-metrics-test") do |dir|
     FileUtils.mkdir_p("#{dir}/.copilot/session-state/test")
     File.write("#{dir}/.copilot/session-state/test/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n")) if events
+    FileUtils.mkdir_p("#{dir}/graphify-out")
+    File.write("#{dir}/graphify-out/graph.json", JSON.generate(
+      nodes: [{ id: "a", community: 0 }, { id: "b", community: 1 }], links: [{ source: "a", target: "b" }]
+    ))
     env = {
       "HOME" => dir, "COPILOT_SESSION_ID" => "test", "GITHUB_STEP_SUMMARY" => "#{dir}/summary",
       "METRICS_NAME" => "Test task", "MODEL" => "mai-code-2-flash", "AGENT_RAN" => ran.to_s,
@@ -478,8 +494,10 @@ usage_tools = [
       raise "Usage counters missing or double-counted" unless summary.include?("| mai-code-2-flash | 32 | 760920 | 681984 | 6377 | 3249 |")
       raise "API time missing" unless summary.include?("115.474")
       raise "Session checks table missing" unless summary.include?("| Check | Count |")
-      raise "Completed tool count missing" unless summary.include?("| Tool calls completed | 2 |")
-      raise "Failed tool count missing" unless summary.include?("| Tool calls failed | 1 |")
+      raise "Completed tool count missing" unless summary.include?("| Tool calls completed | 4 |")
+      raise "Failed tool count missing" unless summary.include?("| Tool calls failed | 2 |")
+      raise "Graphify tool metrics missing" unless summary.include?("| query_graph | 2 | 1 | 128 |")
+      raise "Graph size missing" unless summary.include?("Graph: 2 nodes, 1 edges, 2 communities.")
       raise "Permission denial count missing" unless summary.include?("| Permission denials | 1 |")
       raise "Failed validation hidden" unless summary.include?("session verification: `failure`")
     end
@@ -487,6 +505,7 @@ usage_tools = [
       ["Tool calls completed", "Tool calls failed", "Permission denials"].each do |check|
         raise "Zero session check missing: #{check}" unless summary.include?("| #{check} | 0 |")
       end
+      raise "Zero Graphify usage missing" unless summary.include?("| none | 0 | 0 | 0 |")
     end
   end
   puts "PASS metrics #{name}"
@@ -747,12 +766,13 @@ raise "Review must use the same memory capture contract" unless review_steps.fin
 }.fetch("run") == proposal_step.fetch("run")
 {
   "learning" => ["A validated learning.", true, true],
+  "case-insensitive heading" => ["A validated learning.", true, true, "Learnings and Decisions"],
   "no learning" => ["None.", true, true],
   "oversized" => ["x" * 2001, true, false],
   "empty" => ["", true, false],
   "unread memory" => ["A learning.", false, false],
   "missing heading" => [nil, true, false]
-}.each do |name, (learning, memory_read, success)|
+}.each do |name, (learning, memory_read, success, heading)|
   Dir.mktmpdir("engram-proposal-test") do |dir|
     FileUtils.mkdir_p("#{dir}/.copilot/session-state/test")
     events = memory_read ? [{ type: "tool.execution_start", data: {
@@ -760,7 +780,7 @@ raise "Review must use the same memory capture contract" unless review_steps.fin
     } }] : []
     File.write("#{dir}/.copilot/session-state/test/events.jsonl", events.map { |event| JSON.generate(event) }.join("\n"))
     text = "## Findings\nSomething.\n"
-    text += "## Learnings and decisions\n#{learning}\n\n## Out of Scope\nOther code.\n" unless learning.nil?
+    text += "## #{heading || 'Learnings and decisions'}\n#{learning}\n\n## Out of Scope\nOther code.\n" unless learning.nil?
     File.write("#{dir}/copilot-result.md", text)
     env = { "HOME" => dir, "RUNNER_TEMP" => dir, "COPILOT_SESSION_ID" => "test", "MEMORY_TASK" => "reduce-tech-debt" }
     output, status = Open3.capture2e(env, "bash", "-e", "-o", "pipefail", "-c", proposal_step.fetch("run"), chdir: dir)
