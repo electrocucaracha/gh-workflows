@@ -71,6 +71,18 @@ raise "Shared wrapper MCP configuration differs" unless JSON.parse(wrapper_confi
 raise "Shared wrapper must reject stale agents" unless wrapper.fetch("runs").fetch("steps").first.fetch("run") == guard
 raise "Graphify must precede Copilot" unless steps.index(setup) < steps.index(agent)
 raise "Graphify prompt missing" unless agent.fetch("with").fetch("prompt").include?("call graphify/query_graph")
+history_policy = agent.fetch("env").fetch("HISTORY_POLICY")
+%w[
+  .improvers-context/memory/context.md
+  .improvers-context/index.json
+  .improvers-context/related-work.json
+].each do |path|
+  raise "History policy must require reading #{path}" unless history_policy.include?(path)
+end
+unless history_policy.include?("Before inspecting any candidate file or selecting a change") &&
+       history_policy.include?("the verifier checks the actual reads")
+  raise "History reads must be mandatory before candidate inspection"
+end
 raise "Coding history lookup must have read-only issue permissions" unless job.fetch("permissions").fetch("issues") == "read"
 raise "Coding token expiration check missing" unless steps.any? { |step|
   step.fetch("name", "") == "Validate Copilot token expiration"
@@ -465,9 +477,16 @@ usage_tools = [
     if name == "recorded accounting shape"
       raise "Usage counters missing or double-counted" unless summary.include?("| mai-code-2-flash | 32 | 760920 | 681984 | 6377 | 3249 |")
       raise "API time missing" unless summary.include?("115.474")
-      raise "Tool failures missing" unless summary.include?("Tool calls completed: 2; failed: 1.")
-      raise "Permission denials missing" unless summary.include?("Permission denials: 1.")
+      raise "Session checks table missing" unless summary.include?("| Check | Count |")
+      raise "Completed tool count missing" unless summary.include?("| Tool calls completed | 2 |")
+      raise "Failed tool count missing" unless summary.include?("| Tool calls failed | 1 |")
+      raise "Permission denial count missing" unless summary.include?("| Permission denials | 1 |")
       raise "Failed validation hidden" unless summary.include?("session verification: `failure`")
+    end
+    if name == "zero credits"
+      ["Tool calls completed", "Tool calls failed", "Permission denials"].each do |check|
+        raise "Zero session check missing: #{check}" unless summary.include?("| #{check} | 0 |")
+      end
     end
   end
   puts "PASS metrics #{name}"

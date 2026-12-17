@@ -187,10 +187,14 @@ and truncation or missing commit records is explicit.
 Discussion comments and review threads are not collected.
 GitHub lookup failures fail preparation rather than silently supplying empty context.
 
-Before proposing a change or finding,
-Copilot must inspect the index,
-the relevant file snapshot,
-and related work using local read/search tools.
+Before inspecting candidate files or selecting a change,
+Copilot must read the memory context,
+index,
+related-work snapshot,
+and at least one listed file snapshot using `view`
+(unless the index contains no files).
+The verifier checks these actual tool calls
+and fails the task if a required read is missing.
 It must preserve the rationale behind previous fixes and intentional exceptions,
 avoid duplicating pending or resolved work,
 and verify a suspected regression against the checked-out source.
