@@ -9,6 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [17.1.0] - 2026-12-16
+
+### Added
+
+- Enabled improved visibility into the workflow's performance and efficiency by tracking and displaying graph metrics and totals, including graph size, per-tool Graphify calls, failures, and result size, and totals for credits, tokens, and tool calls. [ad571216](https://github.com/electrocucaracha/gh-workflows/commit/ad571216e99a068ae497da2d3c18da047a170e02)
+
+## [17.0.0] - 2026-12-16
+
+### Removed
+
+- The pre-commit hook now dynamically determines its language version from the hook itself, eliminating the need for a specific Python interpreter version. [e087be7e](https://github.com/electrocucaracha/gh-workflows/commit/e087be7e4eca617aed38324a611815bd038c394c)
+
+## [16.0.1] - 2026-12-16
+
+### Changed
+
+- Enforces mandatory history reads as a precondition for candidate file inspection and change selection, ensuring compliance by verifying actual tool calls and stopping on missing or unreadable required files. [7c783090](https://github.com/electrocucaracha/gh-workflows/commit/7c783090b7800417c43ed1406cea4ac03b408f58)
+
+## [16.0.0] - 2026-12-16
+
+### Removed
+
+- Simplified the Improvers workflow by removing the unused actions read permission, reducing its privileges and blast radius to only what it actually uses. [956aba63](https://github.com/electrocucaracha/gh-workflows/commit/956aba63ab3a42271da15b06dbdf699108fae2e1)
+
+## [15.2.3] - 2026-12-16
+
+### Changed
+
+- Updated the Graphify setup action in the improvers workflow to use version 15.2.1, pinned the shellcheck hook's language version to python3.11, and bumped the ai-prepare-commit-msg hook to version 20.19.0, while maintaining consistent repository map generation without introducing breaking behavior. [f0799c63](https://github.com/electrocucaracha/gh-workflows/commit/f0799c6397ce4128ab61ab1d93947afd9e14caba)
+
+## [15.2.2] - 2026-12-16
+
+### Changed
+
+- Simplified permission management for the Improvers workflow by enabling read access to actions at the workflow level, eliminating the need for individual job-level declarations. [662ab10c](https://github.com/electrocucaracha/gh-workflows/commit/662ab10c098ca096be3c8f7a8d69206452234760)
+
+## [15.2.1] - 2026-12-16
+
+### Changed
+
+- Optimized the format of the CI workflow publishing changes entry in the changelog to make it more readable by splitting long lines at clause boundaries without affecting breaking behavior, API or CLI contract, security, or config schema. [2ed2bd06](https://github.com/electrocucaracha/gh-workflows/commit/2ed2bd06b4bfa12c94935252e2b001752fa50003)
+
+## [15.2.0] - 2026-12-16
+
+### Added
+
+- Enabled Copilot to provide more accurate and relevant suggestions by incorporating a history and related-work evidence context into the job workflow. [46e058d7](https://github.com/electrocucaracha/gh-workflows/commit/46e058d724f9835c02799e6550164de3d8dd5fbb)
+
+## [15.1.1] - 2026-12-16
+
+### Changed
+
+- Updated the version history in the CHANGELOG.md file to accurately reflect the shipped releases, including the addition of missing entries for 14.2.0, 15.0.0, and 15.1.0, and the reordering of existing entries for consistency. [82b70c12](https://github.com/electrocucaracha/gh-workflows/commit/82b70c12eeb5a216a8a10ba6cbc6a67a5d1697aa)
+
 ## [15.1.0] - 2026-12-16
 
 ### Added
