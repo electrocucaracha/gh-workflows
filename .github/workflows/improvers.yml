@@ -425,7 +425,7 @@ jobs:
           fi
       - name: Generate repository map with Graphify
         if: steps.evidence.outputs.run == 'true'
-        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@2ed2bd06b4bfa12c94935252e2b001752fa50003 # v15.2.1
+        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@ad571216e99a068ae497da2d3c18da047a170e02 # v17.1.0
       - name: Check agent Graphify access
         if: steps.evidence.outputs.run == 'true'
         env:
@@ -792,7 +792,7 @@ jobs:
         env: *copilot-token-expiration
         run: *validate-copilot-token
       - name: Generate repository map with Graphify
-        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@2ed2bd06b4bfa12c94935252e2b001752fa50003 # v15.2.1
+        uses: electrocucaracha/gh-workflows/.github/actions/setup-graphify@ad571216e99a068ae497da2d3c18da047a170e02 # v17.1.0
       - name: Select a random reviewer persona
         id: persona
         run: |
