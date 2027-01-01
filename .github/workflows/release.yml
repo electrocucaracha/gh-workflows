@@ -37,7 +37,7 @@ jobs:
         with:
           enable-cache: false
       - name: Set up Ollama
-        uses: ai-action/setup-ollama@1ad07a5f1e0a7b85e23443e7c88c641481623286 # v2.1.27
+        uses: ai-action/setup-ollama@83d44c1de906c33fea5ecb5c4e0d9c624d4c5855 # v2.1.28
       - name: Generate changelog
         run: |
           uvx --from git+https://github.com/electrocucaracha/ai-changelog.git@61613b655dd1fc60693f1f6002bad8e1bad9cc99 ai-changelog --create-semver-tags .
